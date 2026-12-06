@@ -27,7 +27,7 @@ jobs:
       - name: Check out compatible KScript runtime
         uses: actions/checkout@v5
         with:
-          repository: orimovo/kscript
+          repository: ${{ github.repository_owner }}/kscript
           ref: f498233d4e0a6e6ef6591e732e46a15d30862bd5
           path: runtime
       - uses: actions/setup-dotnet@v5
