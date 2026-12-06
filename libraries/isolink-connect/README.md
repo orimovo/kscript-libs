@@ -3,8 +3,8 @@
 Use this library from a KScript program on the same Windows, macOS or Linux computer as Isolink. It opens the Isolink desktop consent window on first use and gives the program access to its own spaces and records.
 
 ```sh
-kscript repo add waggr-gb/isolink-connect
-kscript lib add waggr-gb/isolink-connect@isolink-connect
+kscript repo add orimovo/isolink-connect
+kscript lib add orimovo/isolink-connect@isolink-connect
 ```
 
 The package manifest declares the SDK version, entry point and runtime packages. [Package manifest](kscript.json)
