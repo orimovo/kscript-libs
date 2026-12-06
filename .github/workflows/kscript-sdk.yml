@@ -60,3 +60,16 @@ jobs:
           dotnet "$KSCRIPT_DLL" lib restore
           cmp "$GITHUB_WORKSPACE/sdk/libraries/isolink-connect/client.kscript" lib/isolink-connect/client.kscript
           python3 "$GITHUB_WORKSPACE/sdk/tests/wire.py" --kscript "$KSCRIPT_DLL" --library lib/isolink-connect
+
+  # One verdict for the whole run: every job passed or was skipped, and on a
+  # pull request none ran past the repo's test-time-limit property (minutes).
+  ci-ok:
+    if: always()
+    needs: [verify]
+    permissions:
+      actions: read
+    runs-on: ubuntu-latest
+    steps:
+      - uses: orimovo/mergify-config/ci-ok@v1
+        with:
+          needs: ${{ toJSON(needs) }}
