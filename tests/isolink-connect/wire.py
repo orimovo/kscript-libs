@@ -124,7 +124,7 @@ def test_session(cli, project, entry, scenario, expected):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--kscript", default="kscript", help="KScript executable or KScript.dll")
-    parser.add_argument("--library", type=Path, default=Path(__file__).resolve().parents[1] / "libraries/isolink-connect",
+    parser.add_argument("--library", type=Path, default=Path(__file__).resolve().parents[2] / "libraries/isolink-connect",
                         help="SDK package folder, including its kscript.json manifest")
     args = parser.parse_args()
     cli = ["dotnet", str(Path(args.kscript).resolve())] if args.kscript.endswith(".dll") else [shutil.which(args.kscript) or args.kscript]

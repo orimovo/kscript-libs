@@ -1,6 +1,6 @@
-import "../libraries/isolink-connect/src/protocol.kscript" as protocol
-import "../libraries/isolink-connect/client.kscript" as sdk
-import "../libraries/isolink-connect/types/connect-session.kscript"
+import "../../libraries/isolink-connect/src/protocol.kscript" as protocol
+import "../../libraries/isolink-connect/client.kscript" as sdk
+import "../../libraries/isolink-connect/types/connect-session.kscript"
 import "scripted-connection.kscript"
 
 const hello = { id: 1, r: { protocol: 1, mode: 'host', me: { name: 'Joan' } } }

@@ -1,4 +1,4 @@
-name: KScript SDK
+name: Isolink Connect
 
 on:
   push:
@@ -41,9 +41,9 @@ jobs:
       - name: Check SDK source and run scripted protocol tests
         working-directory: sdk
         run: |
-          dotnet "$KSCRIPT_DLL" check libraries tests examples --warnings-as-errors
-          dotnet "$KSCRIPT_DLL" fmt --check libraries tests examples
-          dotnet "$KSCRIPT_DLL" test tests
+          dotnet "$KSCRIPT_DLL" check libraries/isolink-connect tests/isolink-connect examples/isolink-connect --warnings-as-errors
+          dotnet "$KSCRIPT_DLL" fmt --check libraries/isolink-connect tests/isolink-connect examples/isolink-connect
+          dotnet "$KSCRIPT_DLL" test tests/isolink-connect
 
       - name: Install this revision, restore a clean consumer, and test the wire protocol
         env:
@@ -59,7 +59,7 @@ jobs:
           cd "$RUNNER_TEMP/restored"
           dotnet "$KSCRIPT_DLL" lib restore
           cmp "$GITHUB_WORKSPACE/sdk/libraries/isolink-connect/client.kscript" lib/isolink-connect/client.kscript
-          python3 "$GITHUB_WORKSPACE/sdk/tests/wire.py" --kscript "$KSCRIPT_DLL" --library lib/isolink-connect
+          python3 "$GITHUB_WORKSPACE/sdk/tests/isolink-connect/wire.py" --kscript "$KSCRIPT_DLL" --library lib/isolink-connect
 
   # One verdict for the whole run: every job passed or was skipped, and on a
   # pull request none ran past the repo's test-time-limit property (minutes).

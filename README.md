@@ -1,26 +1,27 @@
-# Isolink Connect SDKs
+# KScript libraries
 
-Isolink Connect lets a local application request access to its own spaces and records in the Isolink desktop app.
-
-## KScript
-
-Install the SDK into a KScript project using a build with manifest-based library installation and `KScript.Net`'s `@with_loopback_json` command.
+Public libraries and providers for [KScript](https://github.com/orimovo/kscript). Install any of them by name from a KScript project.
 
 ```sh
-kscript repo add orimovo/isolink-connect
-kscript lib add orimovo/isolink-connect@isolink-connect
+kscript lib add isolink-connect
 ```
 
-The repository project manifest configures the tests and points to the SDK folder. On KScript builds that support this reference, a direct install with `kscript lib add orimovo/isolink-connect` installs the same folder as the named command above. The SDK's version, entry point and runtime packages are declared in its own manifest. [Repository project manifest](kscript.json) · [SDK manifest](libraries/isolink-connect/kscript.json)
+A bare name searches the public `orimovo` repositories, so a library here needs no `kscript repo add`. To pick one without searching, name this repository too: `kscript lib add orimovo/kscript-libs@isolink-connect`.
 
-The [KScript SDK guide](libraries/isolink-connect/README.md) covers sessions, space and record operations, field edits, and upgrading the import. The [source client](libraries/isolink-connect/client.kscript) runs the [Connect v1 protocol](libraries/isolink-connect/src/protocol.kscript) over the scoped JSON transport in `KScript.Net`.
+## Layout
 
-From a checkout, run the scripted protocol suite with `kscript test tests`. Run `python3 tests/wire.py` to exercise the SDK against a real loopback TCP peer, including token renewal, record edits and connection closure after a callback error. Both suites run without the desktop app. The SDK's CI also installs the exact revision under test, restores it in a fresh consumer, and runs the wire tests against the restored package.
+Each library lives in its own folder, with its tests and examples kept beside it but outside the folder that gets installed.
 
-With Isolink open and a compatible KScript build, run the [notes example](examples/notes.kscript):
+| Folder | What it holds |
+| --- | --- |
+| `libraries/<name>/` | The library itself: its `kscript.json` (name, `library.version`, `library.entry`, runtime packages), README and source. This folder is what `kscript lib add` installs. |
+| `providers/<name>/` | Providers for KScript run environments. |
+| `tests/<name>/` | The library's tests. Run them with `kscript test tests/<name>`. |
+| `examples/<name>/` | Runnable examples. |
+| `.github/workflows/<name>.yml` | The library's CI. |
 
-```sh
-kscript examples/notes.kscript
-```
+## Libraries
 
-The example asks for consent, opens the app's notes space and writes a sample shopping note.
+| Library | What it does | Runtime packages |
+| --- | --- | --- |
+| [`isolink-connect`](libraries/isolink-connect/README.md) | Opens an Isolink desktop session and works with spaces and records | `KScript.Net` |

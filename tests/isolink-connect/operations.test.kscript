@@ -1,6 +1,6 @@
-import "../libraries/isolink-connect/types/connect-session.kscript"
-import "../libraries/isolink-connect/client.kscript" as sdk
-import "../libraries/isolink-connect/src/protocol.kscript" as protocol
+import "../../libraries/isolink-connect/types/connect-session.kscript"
+import "../../libraries/isolink-connect/client.kscript" as sdk
+import "../../libraries/isolink-connect/src/protocol.kscript" as protocol
 import "scripted-connection.kscript"
 
 fn update(session: ConnectSession) {

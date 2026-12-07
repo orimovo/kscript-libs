@@ -1,6 +1,5 @@
 {
-  "name": "isolink-connect",
-  "library": "libraries/isolink-connect",
+  "name": "kscript-libs",
   "test": {
     "include": [
       "tests/**/*.test.kscript"

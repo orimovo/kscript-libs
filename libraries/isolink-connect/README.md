@@ -3,9 +3,10 @@
 Use this library from a KScript program on the same Windows, macOS or Linux computer as Isolink. It opens the Isolink desktop consent window on first use and gives the program access to its own spaces and records.
 
 ```sh
-kscript repo add orimovo/isolink-connect
-kscript lib add orimovo/isolink-connect@isolink-connect
+kscript lib add isolink-connect
 ```
+
+To pick this library without searching, name its repository: `kscript lib add orimovo/kscript-libs@isolink-connect`.
 
 The package manifest declares the SDK version, entry point and runtime packages. [Package manifest](kscript.json)
 
@@ -42,3 +43,7 @@ The library uses the desktop Connect v1 protocol on loopback and requests the st
 The source client opens the desktop endpoint on loopback port 47231, sends a v1 `hello` request with the app identity, and checks the host mode, protocol version and identity. It uses a renewed token when the host supplies one. Pass `port:` to `with_session` to connect to an Isolink host on another local port.
 
 Each operation has a request ID and waits for its matching reply. Unrelated events are ignored while waiting. A `closed` event raises a `Network` error with code `not_connected`. A refusal from the host preserves its error code on `$err.code`. A refused operation can be caught inside the callback so the next operation can use the same connection. Malformed or mismatched replies invalidate the connection.
+
+## Working on the library
+
+The source lives in [orimovo/kscript-libs](https://github.com/orimovo/kscript-libs). From a checkout of that repository, run the scripted protocol suite with `kscript test tests/isolink-connect`. Run `python3 tests/isolink-connect/wire.py` to exercise the library against a real loopback TCP peer, including token renewal, record edits and connection closure after a callback error. Both suites run without the desktop app. CI also installs the exact revision under test, restores it in a fresh project, and runs the wire tests against the restored copy. With Isolink open, `kscript examples/isolink-connect/notes.kscript` asks for consent, opens the app's notes space and writes a sample shopping note.
