@@ -61,3 +61,5 @@ environment production {
 ## On the machine
 
 The deploy folder holds `compose.yaml`, the project files the containers mount (an nginx config, say), `.images` (the image running now), `.images.history` (the ones kept for `--rollback`, newest first), `.secret` and `.docker/`, the registry login, kept apart from the user's own. The check runs `curl` inside the project's container, against the setup's port and `->check()` path; without a check, the container running is enough.
+
+A folder that something else deployed before (its own compose file and containers) can be moved over as it is: the first `kscript deploy` takes over a container that holds the name the environment gives its own (`->run(name:)`), and the image `kscript deploy` puts back on a failed check is only ever one it deployed itself.
