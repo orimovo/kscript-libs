@@ -137,8 +137,81 @@ describe(name: 'Docker') {
 
   test(name: 'files are named as they are written into .kscript/docker') {
     expect(
-      Docker()->files(@shop())->keys(),
+      Docker()->build_files(@shop())->keys(),
       equals: ['Dockerfile', 'Dockerfile.dockerignore', 'compose.yaml']
     )
+  }
+
+  test(name: 'the file a server runs uses the built image and the deploy folder, and publishes nothing') {
+    $setup = @shop()
+    $setup->run(name: 'shop-web', restart: unless_stopped)
+    $docker = Docker(
+      image: 'ghcr.io/shop/web',
+      files: { '/app/_releases': 'v' },
+      read_only,
+      memory: '256m',
+      networks: ['edge'],
+    )
+    $compose = $docker->compose_file($setup, image: '${IMAGE}')
+    $app = $compose.services.app
+    expect($app.image, equals: '${IMAGE}')
+    expect($app.container_name, equals: 'shop-web')
+    expect($app.restart, equals: 'unless-stopped')
+    expect($app.env_file, equals: [{ path: '.secret', required: false }])
+    expect(
+      $app.volumes,
+      equals: ['kscript_data:/var/lib/kscript', './v:/app/_releases:ro']
+    )
+    expect($app.read_only, same: true)
+    expect($app.tmpfs, equals: ['/tmp'])
+    expect($app.cap_drop, equals: ['ALL'])
+    expect($app.mem_limit, equals: '256m')
+    expect($app.networks, equals: ['default', 'edge'])
+    expect($app->has('ports'), same: false)
+    expect($compose.services.mysql->has('ports'), same: false)
+    expect(
+      $compose.networks,
+      equals: { default: {}, edge: { external: true } }
+    )
+  }
+
+  test(name: 'a service on the same port is the one published here') {
+    $setup = @shop()
+    $setup->service(name: 'front', image: 'nginx', ports: [8080])
+    $compose = Docker()->compose_file($setup)
+    expect($compose.services.front.ports, equals: ['8080:8080'])
+    expect($compose.services.app->has('ports'), same: false)
+  }
+
+  test(name: 'folders beside the project go into the image with it') {
+    $docker = Docker(kscript: '0.63.0', include: ['../public'])
+    $lines = $docker->dockerfile(@shop())
+    expect($lines->contains('WORKDIR /app/shop'), same: true)
+    expect($lines->contains('COPY shop .'), same: true)
+    expect($lines->contains('COPY public /app/public'), same: true)
+    expect(
+      $docker->compose_file(@shop()).services.app.build,
+      equals: {
+        context: '../../..',
+        dockerfile: 'shop/.kscript/docker/Dockerfile'
+      }
+    )
+  }
+
+  test(name: 'kscript can be built from its release tag in the image') {
+    $lines = Docker(kscript: '0.63.0', source)->dockerfile(@shop())
+    expect(
+      $lines->first(),
+      equals: 'FROM mcr.microsoft.com/dotnet/sdk:10.0 AS kscript'
+    )
+    expect(
+      $lines[1],
+      equals: 'RUN git clone --depth 1 --branch v0.63.0 https://github.com/orimovo/kscript /src'
+    )
+    expect(
+      $lines->contains('COPY --from=kscript /opt/kscript /opt/kscript'),
+      same: true
+    )
+    expect($lines->contains('RUN kscript version jit'), same: false)
   }
 }

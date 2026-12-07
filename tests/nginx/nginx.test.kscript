@@ -1,0 +1,51 @@
+import KScript.Run
+import KScript.IO
+import "../../providers/nginx/nginx.kscript"
+import "../../providers/docker/docker.kscript"
+
+/// A site behind nginx, as an environment's build would leave it.
+fn site(): Setup {
+  $setup = Setup(name: 'production', root: @temp_folder())
+  $setup->run(in: Docker(), as: site, name: 'shop-web', port: 8080)
+  return $setup
+}
+
+describe(name: 'Nginx') {
+  test(name: 'it runs read only beside the project, with its config and the folders it serves') {
+    $setup = @site()
+    $nginx = Nginx(
+      name: 'shop-front',
+      config: 'deploy/nginx.conf',
+      includes: ['deploy/headers.conf'],
+      serve: { downloads: 'files', '/docs/': 'docs' },
+      networks: ['edge'],
+    )
+    $nginx->provide($setup)
+
+    $front = $setup.services->first()
+    expect($front.name, equals: 'shop-front')
+    expect($front.image, equals: 'nginxinc/nginx-unprivileged:1.27-alpine')
+    expect($front.ports, equals: [8080])
+    expect($front.files, equals: {
+      '/etc/nginx/conf.d/default.conf': 'deploy/nginx.conf',
+      '/etc/nginx/headers.conf': 'deploy/headers.conf',
+      '/usr/share/nginx/html/downloads': 'files',
+      '/usr/share/nginx/html/docs': 'docs',
+    })
+    expect($front.read_only, same: true)
+    expect($front.memory, equals: '128m')
+    expect($front.networks, equals: ['edge'])
+  }
+
+  test(name: 'without a config of its own it passes every request to the project by its name') {
+    $setup = @site()
+    $lines = Nginx(serve: { v: 'v' })->config_text($setup)
+    expect($lines->contains('  set $app http://shop-web:8080;'), same: true)
+    expect($lines->contains('  location /v/ { autoindex on; }'), same: true)
+    expect($lines->contains('    proxy_pass $app;'), same: true)
+    expect(
+      Nginx()->config_file($setup),
+      equals: '.kscript/nginx/nginx.conf'
+    )
+  }
+}

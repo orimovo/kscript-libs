@@ -1,0 +1,43 @@
+import KScript.Run
+import "../../providers/server/server.kscript"
+import "../../providers/docker/docker.kscript"
+
+/// A site deployed to a server, as an environment's build would leave it.
+fn live(image: string? = 'ghcr.io/shop/web'): Setup {
+  $setup = Setup(name: 'production', root: '/work/shop')
+  $setup->run(in: Docker(image: $image), as: site, port: 8080)
+  $setup->check(path: '/up')
+  return $setup
+}
+
+describe(name: 'Server') {
+  test(name: 'its plan says what kscript deploy does, step by step') {
+    $server = Server(host: 'example.com', folder: '/opt/shop', keep: 5)
+    expect($server->plan(@live()), equals: [
+      'build ghcr.io/shop/web, tagged with the commit, and push it',
+      'copy compose.yaml to ubuntu@example.com:/opt/shop',
+      'pull the image there and start the containers',
+      'wait up to 60 s until GET /up answers, else put the last image back',
+      'keep 5 images for kscript deploy --rollback',
+    ])
+  }
+
+  test(name: 'it deploys only a Docker image, to a host and a full folder path') {
+    expect(
+      Server(host: 'example.com', folder: '/opt/shop')
+        ->deploy(@live(image: null)),
+      equals: 2
+    )
+    expect(Server(folder: '/opt/shop')->deploy(@live()), equals: 2)
+    expect(
+      Server(host: 'example.com', folder: 'shop')->deploy(@live()),
+      equals: 2
+    )
+  }
+
+  test(name: 'an upload goes below the deploy folder') {
+    $server = Server(host: 'example.com', folder: '/opt/shop')
+    expect($server->upload(@live(), '/tmp/dist', '../etc'), equals: 2)
+    expect($server->upload(@live(), '/tmp/dist', '/v/1.0.0'), equals: 2)
+  }
+}
