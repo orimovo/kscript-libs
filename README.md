@@ -25,3 +25,15 @@ Each library lives in its own folder, with its tests and examples kept beside it
 | Library | What it does | Runtime packages |
 | --- | --- | --- |
 | [`isolink-connect`](libraries/isolink-connect/README.md) | Opens an Isolink desktop session and works with spaces and records | `KScript.Net` |
+
+## Providers
+
+Providers set up where a KScript project runs and what runs beside it, for [run environments](https://github.com/orimovo/kscript/blob/HEAD/docs/environments.md). Install one by name, like a library: it goes into the project's `providers/` folder, where every environment can use it with no import.
+
+```sh
+kscript lib add docker
+```
+
+| Provider | What it does |
+| --- | --- |
+| [`docker`](providers/docker/README.md) | Runs the project in Docker with the services the other providers describe, from a Dockerfile and compose.yaml it writes each time it starts |

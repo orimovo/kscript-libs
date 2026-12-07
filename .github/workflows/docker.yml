@@ -1,0 +1,55 @@
+name: Docker provider
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out the provider
+        uses: actions/checkout@v5
+        with:
+          path: libs
+
+      # This revision has run environments (KScript.Run) and a type's flag set by its name: Docker(mount).
+      - name: Check out a compatible KScript runtime
+        uses: actions/checkout@v5
+        with:
+          repository: ${{ github.repository_owner }}/kscript
+          ref: 98561239fc8b9f9e28a89675a4d864fa940bf809
+          path: runtime
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: 10.0.x
+      - name: Build KScript
+        run: |
+          dotnet build runtime/KScriptApp/KScriptApp.csproj --configuration Release
+          echo "KSCRIPT_DLL=$GITHUB_WORKSPACE/runtime/KScriptApp/bin/Release/net10.0/KScript.dll" >> "$GITHUB_ENV"
+
+      - name: Check, format and test the provider
+        working-directory: libs
+        run: |
+          dotnet "$KSCRIPT_DLL" check providers/docker tests/docker --warnings-as-errors
+          dotnet "$KSCRIPT_DLL" fmt --check providers/docker tests/docker
+          dotnet "$KSCRIPT_DLL" test tests/docker
+
+  # One verdict for the whole run: every job passed or was skipped, and on a
+  # pull request none ran past the repo's test-time-limit property (minutes).
+  ci-ok:
+    if: always()
+    needs: [verify]
+    permissions:
+      actions: read
+    runs-on: ubuntu-latest
+    steps:
+      - uses: orimovo/mergify-config/ci-ok@v1
+        with:
+          needs: ${{ toJSON(needs) }}
