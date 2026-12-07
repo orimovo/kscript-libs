@@ -1,0 +1,31 @@
+import KScript.Run
+import "../../providers/mysql/mysql.kscript"
+import "../../providers/docker/docker.kscript"
+
+describe(name: 'MySql') {
+  test(name: 'it runs beside the project in Docker, reached by its service name') {
+    $setup = Setup(name: 'local', root: '/work/my-shop')
+    $setup->run(in: Docker(), as: site, port: 8080)
+    MySql(password: 'local-only')->provide($setup)
+
+    $mysql = $setup.services->first()
+    expect($mysql.image, equals: 'mysql:8.4')
+    expect($mysql.variables.MYSQL_DATABASE, equals: 'my_shop')
+    expect($mysql.data, equals: '/var/lib/mysql')
+
+    $main = $setup.settings.database.connections.main
+    expect($main.host, equals: 'mysql')
+    expect($main.database, equals: 'my_shop')
+    expect($main.password, equals: 'local-only')
+  }
+
+  test(name: 'on this machine it is the MySQL running here') {
+    $setup = Setup(name: 'local', root: '/work/shop')
+    $setup->run(in: Host)
+    MySql(database: 'orders', port: 3307)->provide($setup)
+    $main = $setup.settings.database.connections.main
+    expect($main.host, equals: 'localhost')
+    expect($main.port, equals: 3307)
+    expect($main.database, equals: 'orders')
+  }
+}

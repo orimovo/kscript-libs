@@ -94,6 +94,9 @@ type Docker extends Provider {
       "ARG KSCRIPT_VERSION={.kscript}",
       "RUN {$install_kscript}",
       'ENV PATH="/opt/kscript/bin:$PATH" KSCRIPT_STORAGE_ROOT=/var/lib/kscript/storage KSCRIPT_PROJECT_DATA_ROOT=/var/lib/kscript/project',
+      // The runtime kscript serve runs on, kept in the image so a container
+      // doesn't download it each time it starts.
+      'RUN kscript version jit',
       'WORKDIR /app',
     ]
     if not .mount {
@@ -106,25 +109,32 @@ type Docker extends Provider {
   /// providers describe.
   fn compose_file(setup: Setup): map {
     $services = {}
-    $needs = []
+    $needs = {}
+    $volumes = { kscript_data: {} }
     for service in $setup.services {
       if $service.image == null {
         continue
       }
       $services[$service.name] = $this->service_entry($service)
-      $needs = $needs + [$service.name]
+      // The project starts once a service with a ready check passes it.
+      $needs[$service.name] = {
+        condition: ($service.ready ?? null) != null ? 'service_healthy' : 'service_started',
+      }
+      if ($service.data ?? null) != null {
+        $volumes["{$service.name}_data"] = {}
+      }
     }
     $services['app'] = $this->app_entry($setup, $needs)
     return {
       name: $this->project_name($setup),
       services: $services,
-      volumes: { kscript_data: {} },
+      volumes: $volumes,
     }
   }
 
   /// The project's own service: built from the Dockerfile, with the
   /// environment's variables and settings.
-  private fn app_entry(setup: Setup, needs: list): map {
+  private fn app_entry(setup: Setup, needs: map): map {
     $variables = {
       KSCRIPT_ENV: $setup.name,
       KSCRIPT_ENVIRONMENT_INSIDE: '1',
@@ -177,6 +187,16 @@ type Docker extends Provider {
     }
     if $service.command != null {
       $entry.command = $service.command
+    }
+    if ($service.data ?? null) != null {
+      $entry.volumes = ["{$service.name}_data:{$service.data}"]
+    }
+    if ($service.ready ?? null) != null {
+      $entry.healthcheck = {
+        test: ['CMD-SHELL', $service.ready],
+        interval: '5s',
+        retries: 10,
+      }
     }
     return $entry
   }

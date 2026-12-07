@@ -1,4 +1,4 @@
-name: Docker provider
+name: Providers
 
 on:
   push:
@@ -14,17 +14,17 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - name: Check out the provider
+      - name: Check out the providers
         uses: actions/checkout@v5
         with:
           path: libs
 
-      # This revision has run environments (KScript.Run) and a type's flag set by its name: Docker(mount).
+      # This revision has run environments (KScript.Run), a type's flag set by its name (Docker(mount)) and ->service(data:, ready:).
       - name: Check out a compatible KScript runtime
         uses: actions/checkout@v5
         with:
           repository: ${{ github.repository_owner }}/kscript
-          ref: 98561239fc8b9f9e28a89675a4d864fa940bf809
+          ref: e5af29108544ecd78a7888f2d4735f0dd36cc06f
           path: runtime
       - uses: actions/setup-dotnet@v5
         with:
@@ -34,12 +34,12 @@ jobs:
           dotnet build runtime/KScriptApp/KScriptApp.csproj --configuration Release
           echo "KSCRIPT_DLL=$GITHUB_WORKSPACE/runtime/KScriptApp/bin/Release/net10.0/KScript.dll" >> "$GITHUB_ENV"
 
-      - name: Check, format and test the provider
+      - name: Check, format and test the providers
         working-directory: libs
         run: |
-          dotnet "$KSCRIPT_DLL" check providers/docker tests/docker --warnings-as-errors
-          dotnet "$KSCRIPT_DLL" fmt --check providers/docker tests/docker
-          dotnet "$KSCRIPT_DLL" test tests/docker
+          dotnet "$KSCRIPT_DLL" check providers tests/docker tests/mysql tests/postgres --warnings-as-errors
+          dotnet "$KSCRIPT_DLL" fmt --check providers tests/docker tests/mysql tests/postgres
+          dotnet "$KSCRIPT_DLL" test tests/docker tests/mysql tests/postgres
 
   # One verdict for the whole run: every job passed or was skipped, and on a
   # pull request none ran past the repo's test-time-limit property (minutes).
