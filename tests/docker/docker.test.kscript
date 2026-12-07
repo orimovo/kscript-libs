@@ -81,7 +81,7 @@ describe(name: 'Docker') {
     })
 
     $app = $compose.services.app
-    expect($app.depends_on, equals: ['mysql'])
+    expect($app.depends_on, equals: { mysql: { condition: 'service_started' } })
     expect($app.ports, equals: ['8080:8080'])
     expect($app.environment.KSCRIPT_ENV, equals: 'local')
     expect($app.environment.KSCRIPT_ENVIRONMENT_INSIDE, equals: '1')
@@ -109,6 +109,30 @@ describe(name: 'Docker') {
     )
     expect($app.healthcheck.interval, equals: '30s')
     expect($app.healthcheck.retries, equals: 3)
+  }
+
+  test(name: 'a service keeps its data in a volume and the project waits until it is ready') {
+    $setup = @shop()
+    $setup->service(
+      name: 'mysql',
+      image: 'mysql:8.4',
+      data: '/var/lib/mysql',
+      ready: 'mysqladmin ping -h localhost'
+    )
+    $compose = Docker()->compose_file($setup)
+    expect(
+      $compose.services.mysql.volumes,
+      equals: ['mysql_data:/var/lib/mysql']
+    )
+    expect(
+      $compose.services.mysql.healthcheck.test,
+      equals: ['CMD-SHELL', 'mysqladmin ping -h localhost']
+    )
+    expect(
+      $compose.services.app.depends_on,
+      equals: { mysql: { condition: 'service_healthy' } }
+    )
+    expect($compose.volumes->keys(), equals: ['kscript_data', 'mysql_data'])
   }
 
   test(name: 'files are named as they are written into .kscript/docker') {

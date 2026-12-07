@@ -37,3 +37,5 @@ kscript lib add docker
 | Provider | What it does |
 | --- | --- |
 | [`docker`](providers/docker/README.md) | Runs the project in Docker with the services the other providers describe, from a Dockerfile and compose.yaml it writes each time it starts |
+| [`mysql`](providers/mysql/README.md) | MySQL beside the project, with the main database connection pointed at it |
+| [`postgres`](providers/postgres/README.md) | PostgreSQL beside the project, with the main database connection pointed at it |

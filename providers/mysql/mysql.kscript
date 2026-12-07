@@ -1,0 +1,69 @@
+import KScript.Run
+import KScript.IO
+
+/// MySQL beside the project, and the project's main database connection
+/// pointed at it: $setup->provide([MySql(database: 'shop')]). In Docker it runs
+/// in its own container, keeps its data in a volume and the project starts once
+/// it answers; on this machine it is the MySQL already running here.
+type MySql extends Provider {
+  /// The MySQL image's version.
+  version: string = '8.4'
+
+  /// The database the project uses: the project folder's name by default.
+  database?: string
+
+  /// The user the project connects as, and its password.
+  user: string = 'app'
+  password: string = 'secret'
+
+  /// The port MySQL listens on.
+  port: int = 3306
+
+  /// Adds the mysql service and the connection settings.
+  fn provide(setup: Setup) {
+    $db_name = .database ?? $this->database_name($setup)
+    $setup->service(
+      name: 'mysql',
+      image: "mysql:{.version}",
+      package: 'mysql-server',
+      ports: [.port],
+      variables: {
+        MYSQL_DATABASE: $db_name,
+        MYSQL_USER: .user,
+        MYSQL_PASSWORD: .password,
+        MYSQL_RANDOM_ROOT_PASSWORD: 'yes',
+      },
+      data: '/var/lib/mysql',
+      ready: 'mysqladmin ping -h localhost',
+    )
+    $setup->config({
+      database: {
+        connections: {
+          main: {
+            driver: 'mysql',
+            host: $this->host($setup, 'mysql'),
+            port: .port,
+            database: $db_name,
+            username: .user,
+            password: .password,
+          },
+        },
+      },
+    })
+  }
+
+  /// The project folder's name as a database name: my-shop becomes my_shop.
+  private fn database_name(setup: Setup): string =>
+    @file($setup.root).name->lower()->replace(/[^a-z0-9_]+/, '_')
+
+  /// Where the project reaches the service: localhost on this machine, else
+  /// the service's own name, as containers reach each other.
+  private fn host(setup: Setup, service: string): string {
+    $runtime = $setup.runs_in
+    if $runtime == null {
+      return 'localhost'
+    }
+    $name = $runtime->type() == 'type' ? "{$runtime}" : $runtime->type()
+    return $name == 'Host' ? 'localhost' : $service
+  }
+}

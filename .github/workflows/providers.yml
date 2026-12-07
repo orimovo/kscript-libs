@@ -1,4 +1,4 @@
-name: Docker provider
+name: Providers
 
 on:
   push:
@@ -14,7 +14,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - name: Check out the provider
+      - name: Check out the providers
         uses: actions/checkout@v5
         with:
           path: libs
@@ -34,12 +34,12 @@ jobs:
           dotnet build runtime/KScriptApp/KScriptApp.csproj --configuration Release
           echo "KSCRIPT_DLL=$GITHUB_WORKSPACE/runtime/KScriptApp/bin/Release/net10.0/KScript.dll" >> "$GITHUB_ENV"
 
-      - name: Check, format and test the provider
+      - name: Check, format and test the providers
         working-directory: libs
         run: |
-          dotnet "$KSCRIPT_DLL" check providers/docker tests/docker --warnings-as-errors
-          dotnet "$KSCRIPT_DLL" fmt --check providers/docker tests/docker
-          dotnet "$KSCRIPT_DLL" test tests/docker
+          dotnet "$KSCRIPT_DLL" check providers tests/docker tests/mysql tests/postgres --warnings-as-errors
+          dotnet "$KSCRIPT_DLL" fmt --check providers tests/docker tests/mysql tests/postgres
+          dotnet "$KSCRIPT_DLL" test tests/docker tests/mysql tests/postgres
 
   # One verdict for the whole run: every job passed or was skipped, and on a
   # pull request none ran past the repo's test-time-limit property (minutes).
