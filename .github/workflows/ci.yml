@@ -40,7 +40,7 @@ jobs:
         uses: actions/checkout@v5
         with:
           repository: ${{ github.repository_owner }}/kscript
-          ref: 7d39c3c3d8111eba9990f6e974bc8eba0eedbdf8
+          ref: 4a76c7cd3c9ddc3b9aa43608593c9e8bb236b558
           path: runtime
       - uses: actions/setup-dotnet@v5
         with:
