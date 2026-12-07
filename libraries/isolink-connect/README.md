@@ -6,8 +6,6 @@ Use this library from a KScript program on the same Windows, macOS or Linux comp
 kscript lib add isolink-connect
 ```
 
-To pick this library without searching, name its repository: `kscript lib add orimovo/kscript-libs@isolink-connect`.
-
 The package manifest declares the SDK version, entry point and runtime packages. [Package manifest](kscript.json)
 
 Use a KScript build with manifest-based installation and the generic `@with_loopback_json` command in `KScript.Net`. The SDK implements the Connect v1 handshake and request protocol in KScript. When upgrading an application that imports `lib/isolink-connect/index.kscript`, switch that import to `lib/isolink-connect/client.kscript` and keep the alias used by your application.
@@ -46,4 +44,4 @@ Each operation has a request ID and waits for its matching reply. Unrelated even
 
 ## Working on the library
 
-The source lives in [orimovo/kscript-libs](https://github.com/orimovo/kscript-libs). From a checkout of that repository, run the scripted protocol suite with `kscript test tests/isolink-connect`. Run `python3 tests/isolink-connect/wire.py` to exercise the library against a real loopback TCP peer, including token renewal, record edits and connection closure after a callback error. Both suites run without the desktop app. CI also installs the exact revision under test, restores it in a fresh project, and runs the wire tests against the restored copy. With Isolink open, `kscript examples/isolink-connect/notes.kscript` asks for consent, opens the app's notes space and writes a sample shopping note.
+The source lives in the KScript libraries repository, beside its tests and examples. From a checkout of that repository, run the scripted protocol suite with `kscript test tests/isolink-connect`. Run `python3 tests/isolink-connect/wire.py` to exercise the library against a real loopback TCP peer, including token renewal, record edits and connection closure after a callback error. Both suites run without the desktop app. CI also installs the exact revision under test, restores it in a fresh project, and runs the wire tests against the restored copy. With Isolink open, `kscript examples/isolink-connect/notes.kscript` asks for consent, opens the app's notes space and writes a sample shopping note.

@@ -6,7 +6,7 @@ Public libraries and providers for [KScript](https://github.com/orimovo/kscript)
 kscript lib add isolink-connect
 ```
 
-A bare name searches the public `orimovo` repositories, so a library here needs no `kscript repo add`. To pick one without searching, name this repository too: `kscript lib add orimovo/kscript-libs@isolink-connect`.
+A bare name searches every repository in KScript's [library-sources.json](https://github.com/orimovo/kscript/blob/master/library-sources.json), which lists this one, so a library here needs no `kscript repo add`. Install by name, and write library names in docs and examples, not this repository's path: if a library moves, only that list changes.
 
 ## Layout
 
