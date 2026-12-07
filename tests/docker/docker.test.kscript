@@ -1,0 +1,144 @@
+import KScript.Run
+import "../../providers/docker/docker.kscript"
+
+/// A shop's setup, as an environment's build would leave it.
+fn shop(runs_as: script|site|service = site): Setup {
+  $setup = Setup(name: 'local', root: '/work/shop')
+  $setup->run(as: $runs_as, port: 8080, reload)
+  $setup->env(set: { APP_KEY: 'local-only-key' })
+  $setup->config({ app: { debug: true } })
+  $setup->service(
+    name: 'mysql',
+    image: 'mysql:8.4',
+    ports: [3306],
+    variables: { MYSQL_ROOT_PASSWORD: 'secret' }
+  )
+  return $setup
+}
+
+describe(name: 'Docker') {
+  test(name: 'the Dockerfile installs kscript and the packages, then copies the project in') {
+    $lines = Docker(kscript: '0.63.0', packages: ['git'])->dockerfile(@shop())
+    expect($lines->first(), equals: 'FROM debian:bookworm-slim')
+    expect(
+      $lines[1],
+      equals: 'RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl libicu72 git && rm -rf /var/lib/apt/lists/*'
+    )
+    expect($lines->contains('ARG KSCRIPT_VERSION=0.63.0'), same: true)
+    // Downloaded to a file first, so a failed download fails the build.
+    expect($lines[3]->contains('-o /tmp/install-kscript.sh && '), same: true)
+    expect($lines[3]->contains('|'), same: false)
+    expect($lines->contains('COPY . .'), same: true)
+    expect(
+      $lines->last(),
+      equals: 'CMD ["kscript","serve","--host","0.0.0.0","--port","8080"]'
+    )
+  }
+
+  test(name: 'mounting the project leaves it out of the image') {
+    expect(
+      Docker(mount)->dockerfile(@shop())->contains('COPY . .'),
+      same: false
+    )
+    expect(
+      Docker(mount)->compose_file(@shop()).services.app.volumes,
+      equals: ['kscript_data:/var/lib/kscript', '../..:/app']
+    )
+  }
+
+  test(name: 'a script runs its entry with its arguments, and a site without reload says so') {
+    $setup = @shop(runs_as: script)
+    $setup->run(entry: 'tools/report.kscript', args: ['--short'])
+    expect(
+      Docker()->dockerfile($setup)->last(),
+      equals: 'CMD ["kscript","run","tools/report.kscript","--short"]'
+    )
+
+    $plain = @shop(runs_as: script)
+    $plain->run(args: ['one'])
+    expect(
+      Docker()->dockerfile($plain)->last(),
+      equals: 'CMD ["kscript","run",".","one"]'
+    )
+
+    $site = @shop()
+    $site->run(reload: false)
+    expect(
+      Docker()->dockerfile($site)->last()->ends_with('"--no-reload"]'),
+      same: true
+    )
+  }
+
+  test(name: 'compose runs the project beside the services the providers describe') {
+    $compose = Docker()->compose_file(@shop())
+    expect($compose.name, equals: 'shop')
+    expect($compose.services->keys(), equals: ['mysql', 'app'])
+    expect($compose.services.mysql, equals: {
+      image: 'mysql:8.4',
+      restart: 'unless-stopped',
+      ports: ['3306:3306'],
+      environment: { MYSQL_ROOT_PASSWORD: 'secret' },
+    })
+
+    $app = $compose.services.app
+    expect($app.depends_on, equals: { mysql: { condition: 'service_started' } })
+    expect($app.ports, equals: ['8080:8080'])
+    expect($app.environment.KSCRIPT_ENV, equals: 'local')
+    expect($app.environment.KSCRIPT_ENVIRONMENT_INSIDE, equals: '1')
+    expect(
+      $app.environment.KSCRIPT_ENVIRONMENT_CONFIG,
+      equals: '{"app":{"debug":true}}'
+    )
+    expect($app.environment.APP_KEY, equals: 'local-only-key')
+    expect($app.env_file, equals: [
+      { path: '../../.env', required: false },
+      { path: '../../.env.local', required: false },
+    ])
+  }
+
+  test(name: 'a service restarts as the setup says and is checked on its health path') {
+    $setup = @shop(runs_as: service)
+    $setup->run(name: 'Shop Live', restart: unless_stopped)
+    $setup->check(path: '/up', every: 30s)
+    $app = Docker()->compose_file($setup).services.app
+    expect(Docker()->compose_file($setup).name, equals: 'shop-live')
+    expect($app.restart, equals: 'unless-stopped')
+    expect(
+      $app.healthcheck.test,
+      equals: ['CMD', 'curl', '-fsS', 'http://localhost:8080/up']
+    )
+    expect($app.healthcheck.interval, equals: '30s')
+    expect($app.healthcheck.retries, equals: 3)
+  }
+
+  test(name: 'a service keeps its data in a volume and the project waits until it is ready') {
+    $setup = @shop()
+    $setup->service(
+      name: 'mysql',
+      image: 'mysql:8.4',
+      data: '/var/lib/mysql',
+      ready: 'mysqladmin ping -h localhost'
+    )
+    $compose = Docker()->compose_file($setup)
+    expect(
+      $compose.services.mysql.volumes,
+      equals: ['mysql_data:/var/lib/mysql']
+    )
+    expect(
+      $compose.services.mysql.healthcheck.test,
+      equals: ['CMD-SHELL', 'mysqladmin ping -h localhost']
+    )
+    expect(
+      $compose.services.app.depends_on,
+      equals: { mysql: { condition: 'service_healthy' } }
+    )
+    expect($compose.volumes->keys(), equals: ['kscript_data', 'mysql_data'])
+  }
+
+  test(name: 'files are named as they are written into .kscript/docker') {
+    expect(
+      Docker()->files(@shop())->keys(),
+      equals: ['Dockerfile', 'Dockerfile.dockerignore', 'compose.yaml']
+    )
+  }
+}

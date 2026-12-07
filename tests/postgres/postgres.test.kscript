@@ -1,0 +1,31 @@
+import KScript.Run
+import "../../providers/postgres/postgres.kscript"
+import "../../providers/docker/docker.kscript"
+
+describe(name: 'Postgres') {
+  test(name: 'it runs beside the project in Docker, reached by its service name') {
+    $setup = Setup(name: 'local', root: '/work/my-shop')
+    $setup->run(in: Docker(), as: site, port: 8080)
+    Postgres(password: 'local-only')->provide($setup)
+
+    $postgres = $setup.services->first()
+    expect($postgres.image, equals: 'postgres:17-alpine')
+    expect($postgres.variables.POSTGRES_DB, equals: 'my_shop')
+    expect($postgres.data, equals: '/var/lib/postgresql/data')
+
+    $main = $setup.settings.database.connections.main
+    expect($main.host, equals: 'postgres')
+    expect($main.database, equals: 'my_shop')
+    expect($main.password, equals: 'local-only')
+  }
+
+  test(name: 'on this machine it is the PostgreSQL running here') {
+    $setup = Setup(name: 'local', root: '/work/shop')
+    $setup->run(in: Host)
+    Postgres(database: 'orders', port: 5433)->provide($setup)
+    $main = $setup.settings.database.connections.main
+    expect($main.host, equals: 'localhost')
+    expect($main.port, equals: 5433)
+    expect($main.database, equals: 'orders')
+  }
+}
