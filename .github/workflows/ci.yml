@@ -1,4 +1,4 @@
-name: Isolink Connect
+name: CI
 
 on:
   push:
@@ -9,8 +9,57 @@ on:
 permissions:
   contents: read
 
+# A newer push to the same pull request replaces the run in progress.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
 jobs:
-  verify:
+  # Every library and provider has a README and tests, names are unique across libraries/ and providers/,
+  # manifests match their folders, and docs install by bare name (kscript lib add <name>).
+  layout:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v5
+      - run: .github/scripts/check-layout.sh
+
+  # Every provider and its tests: checked with warnings as errors, formatted, and tested. Providers are found by
+  # folder, so a new one is covered without editing this file.
+  providers:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out the providers
+        uses: actions/checkout@v5
+        with:
+          path: libs
+
+      # This revision has run environments (KScript.Run), a type's flag set by its name (Docker(mount)) and ->service(data:, ready:).
+      - name: Check out a compatible KScript runtime
+        uses: actions/checkout@v5
+        with:
+          repository: ${{ github.repository_owner }}/kscript
+          ref: 7d39c3c3d8111eba9990f6e974bc8eba0eedbdf8
+          path: runtime
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: 10.0.x
+      - name: Build KScript
+        run: |
+          dotnet build runtime/KScriptApp/KScriptApp.csproj --configuration Release
+          echo "KSCRIPT_DLL=$GITHUB_WORKSPACE/runtime/KScriptApp/bin/Release/net10.0/KScript.dll" >> "$GITHUB_ENV"
+
+      - name: Check, format and test the providers
+        working-directory: libs
+        run: |
+          tests=$(for dir in providers/*/; do echo "tests/$(basename "$dir")"; done)
+          dotnet "$KSCRIPT_DLL" check providers $tests --warnings-as-errors
+          dotnet "$KSCRIPT_DLL" fmt --check providers $tests
+          dotnet "$KSCRIPT_DLL" test $tests
+
+  # Isolink Connect runs on the KScript revision its v0.3 SDK was written for.
+  isolink-connect:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -61,11 +110,11 @@ jobs:
           cmp "$GITHUB_WORKSPACE/sdk/libraries/isolink-connect/client.kscript" lib/isolink-connect/client.kscript
           python3 "$GITHUB_WORKSPACE/sdk/tests/isolink-connect/wire.py" --kscript "$KSCRIPT_DLL" --library lib/isolink-connect
 
-  # One verdict for the whole run: every job passed or was skipped, and on a
+  # One verdict for the whole run, the check the main ruleset requires: every job passed or was skipped, and on a
   # pull request none ran past the repo's test-time-limit property (minutes).
   ci-ok:
     if: always()
-    needs: [verify]
+    needs: [layout, providers, isolink-connect]
     permissions:
       actions: read
     runs-on: ubuntu-latest
