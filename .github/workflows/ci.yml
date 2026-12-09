@@ -35,12 +35,13 @@ jobs:
         with:
           path: libs
 
-      # This revision has run environments (KScript.Run), a type's flag set by its name (Docker(mount)) and ->service(data:, ready:).
+      # This revision has run environments (KScript.Run), a type's flag set by its name (Docker(mount)), ->service(data:, ready:)
+      # and kscript test --parallel.
       - name: Check out a compatible KScript runtime
         uses: actions/checkout@v5
         with:
           repository: ${{ github.repository_owner }}/kscript
-          ref: 4a76c7cd3c9ddc3b9aa43608593c9e8bb236b558
+          ref: 9e7bae4ffae6b814587080bd07625ca4c049a2b8
           path: runtime
       - uses: actions/setup-dotnet@v5
         with:
@@ -56,7 +57,7 @@ jobs:
           tests=$(for dir in providers/*/; do echo "tests/$(basename "$dir")"; done)
           dotnet "$KSCRIPT_DLL" check providers $tests --warnings-as-errors
           dotnet "$KSCRIPT_DLL" fmt --check providers $tests
-          dotnet "$KSCRIPT_DLL" test $tests
+          dotnet "$KSCRIPT_DLL" test $tests --parallel
 
   # Isolink Connect runs on the KScript revision its v0.3 SDK was written for.
   isolink-connect:
