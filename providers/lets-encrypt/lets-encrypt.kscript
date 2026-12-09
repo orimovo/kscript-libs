@@ -1,0 +1,269 @@
+import KScript.Run
+import KScript.IO
+import KScript.Net
+
+/// Gets the site's HTTPS certificate from Let's Encrypt, and renews it while
+/// the site runs: $setup->provide([LetsEncrypt(email: 'ops@example.com',
+/// domains: ['example.com', 'www.example.com'])]). It answers Let's Encrypt's
+/// HTTP-01 challenge from the site itself, so port 80 must reach the site,
+/// and serve.https in kscript.json names the files it writes.
+type LetsEncrypt extends Provider {
+  /// Where Let's Encrypt sends notices about the certificate, such as one that
+  /// is about to expire without being renewed.
+  email: string
+
+  /// The domains the certificate is for. Each must point at this site, and the
+  /// first is the certificate's name.
+  domains: list
+
+  /// Let's Encrypt's staging service: certificates browsers don't trust, with
+  /// far higher limits, for trying out a setup.
+  staging: bool = false
+
+  /// Another ACME service's directory address, instead of Let's Encrypt's.
+  directory?: string
+
+  /// The folder, beside kscript.json, that keeps the account key, the
+  /// certificate and its key. It must outlive a deploy.
+  folder: string = '.kscript/certificates'
+
+  /// The folder the answers to challenges go in, below .well-known/: the
+  /// site's folder, serve.root in kscript.json, unless this says another.
+  site?: string
+
+  /// How old a certificate gets before it is renewed. Let's Encrypt's last 90
+  /// days.
+  renew_after: duration = 30d
+
+  /// How long each challenge and the order may take.
+  wait: duration = 2m
+
+  /// Adds nothing to the setup: the certificate is got while the site runs.
+  fn provide(setup: Setup) {
+  }
+
+  /// Stops a deploy that can't get a certificate.
+  fn deploying(setup: Setup) {
+    if .domains->count() == 0 {
+      throw Validation "LetsEncrypt needs the domains the certificate is for: \
+        LetsEncrypt(domains: ['example.com'])."
+    }
+    if not .email->contains('@') {
+      throw Validation "LetsEncrypt needs an email address for Let's Encrypt's \
+        notices, not '{.email}'."
+    }
+  }
+
+  /// Gets a certificate when there is none, the domains changed or it is due
+  /// for renewal; otherwise does nothing.
+  fn serving(setup: Setup) {
+    if $this->due($setup) => $this->issue($setup)
+  }
+
+  /// The file the certificate is written to, for serve.https.cert.
+  fn cert_file(setup: Setup): string => @join_path(
+    $setup.root,
+    .folder,
+    'fullchain.pem'
+  )
+
+  /// The file its private key is written to, for serve.https.key.
+  fn key_file(setup: Setup): string => @join_path(
+    $setup.root,
+    .folder,
+    'privkey.pem'
+  )
+
+  /// True when there is no certificate, it is for other domains, or it is
+  /// older than renew_after.
+  fn due(setup: Setup): bool {
+    $issued = @join_path($setup.root, .folder, 'issued.json')
+    if not @exists($issued) or not @exists($this->cert_file($setup)) => return true
+    $last = @read($issued)
+    if $last.domains != .domains => return true
+    return $last.at->to_date() + .renew_after < @now()
+  }
+
+  /// The folder kscript serve serves the site from.
+  fn site_folder(setup: Setup): string {
+    if .site != null => return @join_path($setup.root, .site)
+    $settings = @join_path($setup.root, 'kscript.json')
+    $root = @exists($settings) ? @read($settings).serve?.root : null
+    return $root == null ? $setup.root : @join_path($setup.root, $root)
+  }
+
+  /// The ACME directory: the addresses of the service's endpoints.
+  fn endpoints(): map {
+    $default = .staging
+      ? 'https://acme-staging-v02.api.letsencrypt.org/directory'
+      : 'https://acme-v02.api.letsencrypt.org/directory'
+    return @api(.directory ?? $default)->check()->convert(from: json)
+  }
+
+  /// The account key, made once and kept in the folder.
+  fn account(setup: Setup): key {
+    $file = @join_path($setup.root, .folder, 'account.pem')
+    if @exists($file) {
+      $kept: key = @read($file)
+      return $kept
+    }
+    $made = @key()
+    @write($file, $made->pem())
+    return $made
+  }
+
+  /// Posts a signed request, as ACME wants every request after the first:
+  /// with a fresh nonce, the address it goes to, and the account's key (jwk)
+  /// or, once it has one, its address (kid). A null payload is a POST-as-GET.
+  fn post(
+    endpoints: map,
+    url: string,
+    payload: any,
+    account: key,
+    kid: string? = null,
+  ) {
+    // A nonce can be refused (badNonce) even when nothing is wrong: ACME
+    // asks clients to try again with a new one.
+    for attempt in 1..=3 {
+      $nonce = @api($endpoints.newNonce)->header('Replay-Nonce')
+      $header = { nonce: $nonce, url: $url }
+      $header = $kid == null
+        ? $header + { jwk: $account.jwk }
+        : $header + { kid: $kid }
+      $reply = @api(
+        $url,
+        post: $account->sign($payload, header: $header),
+        options: { headers: { 'Content-Type': 'application/jose+json' } },
+      )
+      if $reply.status < 400 => return $reply
+      if not $reply.text->contains('badNonce') or $attempt == 3 {
+        throw Network "Let's Encrypt refused {$url}: {$reply.text}"
+      }
+    }
+  }
+
+  /// Asks for something again until its status is one of the given ones, or
+  /// the wait is over.
+  fn until(
+    endpoints: map,
+    url: string,
+    account: key,
+    kid: string,
+    statuses: list,
+  ): map {
+    $deadline = @now() + .wait
+    while true {
+      $now = $this->post($endpoints, $url, null, $account, kid: $kid)
+        ->convert(from: json)
+      if $statuses->contains($now.status) => return $now
+      if @now() > $deadline {
+        throw Network "Let's Encrypt didn't finish {$url} in {.wait}: it is \
+          still {$now.status}."
+      }
+      wait(duration: 2s)
+    }
+  }
+
+  /// Gets a new certificate for the domains and writes it, with its key, into
+  /// the folder, where kscript serve loads it.
+  fn issue(setup: Setup) {
+    $endpoints = $this->endpoints()
+    $account = $this->account($setup)
+    $kid = $this->post(
+      $endpoints,
+      $endpoints.newAccount,
+      { termsOfServiceAgreed: true, contact: ["mailto:{.email}"] },
+      $account,
+    )->header('Location')
+
+    $ordered = $this->post(
+      $endpoints,
+      $endpoints.newOrder,
+      { identifiers: .domains->map(fn(d) => { type: 'dns', value: $d }) },
+      $account,
+      kid: $kid,
+    )
+    $order_url = $ordered->header('Location')
+    $order = $ordered->convert(from: json)
+
+    for authorization in $order.authorizations {
+      $this->prove($setup, $endpoints, $authorization, $account, $kid)
+    }
+
+    $certificate_key = @key()
+    $this->post(
+      $endpoints,
+      $order.finalize,
+      { csr: $certificate_key->csr(.domains) },
+      $account,
+      kid: $kid,
+    )
+    $done = $this->until(
+      $endpoints,
+      $order_url,
+      $account,
+      $kid,
+      ['valid', 'invalid'],
+    )
+    if $done.status != 'valid' {
+      throw Network "Let's Encrypt didn't issue the certificate: the order is \
+        {$done.status}."
+    }
+    $chain = $this->post(
+      $endpoints,
+      $done.certificate,
+      null,
+      $account,
+      kid: $kid,
+    ).text
+
+    @write($this->key_file($setup), $certificate_key->pem())
+    @write($this->cert_file($setup), $chain)
+    @write(
+      @join_path($setup.root, .folder, 'issued.json'),
+      { domains: .domains, at: @now()->to_string() }
+    )
+  }
+
+  /// Answers one domain's HTTP-01 challenge with a file in the public
+  /// folder's .well-known/acme-challenge/, until Let's Encrypt has checked it.
+  fn prove(
+    setup: Setup,
+    endpoints: map,
+    authorization: string,
+    account: key,
+    kid: string,
+  ) {
+    $state = $this->post($endpoints, $authorization, null, $account, kid: $kid)
+      ->convert(from: json)
+    if $state.status == 'valid' => return
+    $challenge = $state.challenges->find(fn(c) => $c.type == 'http-01')
+    if $challenge == null {
+      throw Network "Let's Encrypt offered no HTTP-01 challenge for \
+        {$state.identifier.value}."
+    }
+    $answer = @join_path(
+      $this->site_folder($setup),
+      '.well-known',
+      'acme-challenge',
+      $challenge.token
+    )
+    @write($answer, "{$challenge.token}.{$account.thumbprint}")
+    try {
+      $this->post($endpoints, $challenge.url, {}, $account, kid: $kid)
+      $checked = $this->until(
+        $endpoints,
+        $authorization,
+        $account,
+        $kid,
+        ['valid', 'invalid'],
+      )
+      if $checked.status != 'valid' {
+        throw Network "Let's Encrypt couldn't check {$state.identifier.value}: \
+          http://{$state.identifier.value}/.well-known/acme-challenge/{$challenge.token} must reach this site on port 80."
+      }
+    } finally {
+      @delete($answer)
+    }
+  }
+}

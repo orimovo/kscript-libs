@@ -1,0 +1,99 @@
+import KScript.Run
+import KScript.IO
+import "../../providers/lets-encrypt/lets-encrypt.kscript"
+
+/// A site's setup in a folder of its own, as an environment's build would leave
+/// it.
+fn site(): Setup {
+  $root = @join_path(@temp_folder(), "lets-encrypt-{@uuid()}")
+  @create_folder($root)
+  $setup = Setup(name: 'production', root: $root)
+  $setup->run(as: site, port: 8080)
+  return $setup
+}
+
+/// The provider for the tests' site.
+fn certificates(): LetsEncrypt => LetsEncrypt(
+  email: 'ops@example.com',
+  domains: ['example.com', 'www.example.com']
+)
+
+/// Writes what issue() leaves behind, as if a certificate was got at the time.
+fn issued(setup: Setup, domains: list, at: string) {
+  $folder = @join_path($setup.root, '.kscript/certificates')
+  @write(@join_path($folder, 'fullchain.pem'), 'certificate')
+  @write(@join_path($folder, 'issued.json'), { domains: $domains, at: $at })
+}
+
+describe(name: 'LetsEncrypt') {
+  test(name: 'a deploy stops without domains or an email address') {
+    expect(
+      LetsEncrypt(email: 'ops@example.com', domains: [])->deploying(@site()),
+      throws: Validation
+    )
+    expect(
+      LetsEncrypt(email: 'ops', domains: ['example.com'])->deploying(@site()),
+      throws: Validation
+    )
+    @certificates()->deploying(@site())
+  }
+
+  test(name: 'a certificate is due when there is none, the domains changed or it is old') {
+    $setup = @site()
+    expect(@certificates()->due($setup), same: true)
+
+    @issued($setup, ['example.com', 'www.example.com'], @now()->to_string())
+    expect(@certificates()->due($setup), same: false)
+
+    @issued($setup, ['example.com'], @now()->to_string())
+    expect(@certificates()->due($setup), same: true)
+
+    $old = @now() - 31d
+    @issued($setup, ['example.com', 'www.example.com'], $old->to_string())
+    expect(@certificates()->due($setup), same: true)
+  }
+
+  test(name: 'the account key is made once and kept') {
+    $setup = @site()
+    $first = @certificates()->account($setup)
+    $again = @certificates()->account($setup)
+    expect($again.thumbprint, equals: $first.thumbprint)
+    expect(
+      @exists(@join_path($setup.root, '.kscript/certificates/account.pem')),
+      same: true
+    )
+  }
+
+  test(name: 'challenge answers go in the folder kscript serve serves') {
+    $setup = @site()
+    expect(@certificates()->site_folder($setup), equals: $setup.root)
+
+    @write(
+      @join_path($setup.root, 'kscript.json'),
+      { name: 'shop', serve: { root: 'site' } }
+    )
+    expect(
+      @certificates()->site_folder($setup),
+      equals: @join_path($setup.root, 'site')
+    )
+
+    $named = LetsEncrypt(
+      email: 'ops@example.com',
+      domains: ['a.com'],
+      site: 'web'
+    )
+    expect($named->site_folder($setup), equals: @join_path($setup.root, 'web'))
+  }
+
+  test(name: 'serve.https names the files it writes') {
+    $setup = @site()
+    expect(
+      @certificates()->cert_file($setup),
+      equals: @join_path($setup.root, '.kscript/certificates/fullchain.pem')
+    )
+    expect(
+      @certificates()->key_file($setup),
+      equals: @join_path($setup.root, '.kscript/certificates/privkey.pem')
+    )
+  }
+}
