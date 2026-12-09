@@ -136,8 +136,8 @@ type LetsEncrypt extends Provider {
         options: { headers: { 'Content-Type': 'application/jose+json' } },
       )
       if $reply.status < 400 => return $reply
-      if not $reply.text->contains('badNonce') or $attempt == 3 {
-        throw Network "Let's Encrypt refused {$url}: {$reply.text}"
+      if not $reply.body->contains('badNonce') or $attempt == 3 {
+        throw Network "Let's Encrypt refused {$url}: {$reply.body}"
       }
     }
   }
@@ -215,7 +215,7 @@ type LetsEncrypt extends Provider {
       null,
       $account,
       kid: $kid,
-    ).text
+    ).body
 
     @write($this->key_file($setup), $certificate_key->pem())
     @write($this->cert_file($setup), $chain)
