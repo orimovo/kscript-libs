@@ -59,9 +59,7 @@ type Postgres extends Provider {
   /// the service's own name, as containers reach each other.
   private fn host(setup: Setup, service: string): string {
     $runtime = $setup.runs_in
-    if $runtime == null {
-      return 'localhost'
-    }
+    if $runtime == null => return 'localhost'
     $name = $runtime->type() == 'type' ? "{$runtime}" : $runtime->type()
     return $name == 'Host' ? 'localhost' : $service
   }
