@@ -3,7 +3,7 @@
 Runs PostgreSQL beside a KScript project and points the project's main database connection (`$config.database.connections.main`) at it.
 
 ```sh
-kscript lib add postgres
+kscript provider add postgres
 ```
 
 ```kscript

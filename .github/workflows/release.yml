@@ -2,7 +2,7 @@ name: Release
 
 # Every library and provider is versioned by its own tags: providers/docker/VERSION 1.2.0 is released as docker/v1.2.0,
 # libraries/<name>/kscript.json library.version as <name>/v<version>. When a raised version lands on main, this tags
-# that commit, and kscript lib add <name> installs it from then on.
+# that commit, and kscript lib add <name> (or kscript provider add <name>) installs it from then on.
 on:
   push:
     branches: [main]

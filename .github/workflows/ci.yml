@@ -16,7 +16,7 @@ concurrency:
 
 jobs:
   # Every library and provider has a README, tests and a version, names are unique across libraries/ and providers/,
-  # manifests match their folders, and docs install by bare name (kscript lib add <name>).
+  # manifests match their folders, and docs install by bare name (kscript lib add <name>, kscript provider add <name>).
   layout:
     runs-on: ubuntu-latest
     timeout-minutes: 5

@@ -22,7 +22,7 @@ Each library lives in its own folder, with its tests and examples kept beside it
 
 ## Versions
 
-Every library and provider here has its own versions, released as tags with its name in front: `docker/v1.2.0`, `isolink-connect/v0.3.0`. `kscript lib add docker` installs the newest release, and `kscript lib add docker@1.2.0` (or `docker@1` for the newest 1.x) installs another. The project's `kscript.json` records the version and the commit it was tagged at, `kscript lib restore` reinstalls that commit, and `kscript lib update docker` moves to a newer release.
+Every library and provider here has its own versions, released as tags with its name in front: `docker/v1.2.0`, `isolink-connect/v0.3.0`. `kscript lib add isolink-connect` installs a library's newest release, and `kscript provider add docker` a provider's; put a version after the name, such as `docker@1.2.0` (or `docker@1` for the newest 1.x), to install another. The project's `kscript.json` records the version and the commit it was tagged at, `kscript lib restore` and `kscript provider restore` reinstall that commit, and `kscript lib update` and `kscript provider update` move to a newer release.
 
 To release a change, raise the version in the same pull request: a provider's `VERSION` file, or `library.version` in a library's `kscript.json`. Follow [semantic versioning](https://semver.org): the first number for a change that breaks projects using it, the second for a new feature, the third for a fix. When the pull request lands on `main`, the Release workflow tags that commit `<name>/v<version>`. A pull request that changes something already released without raising its version gets a warning. Tags are never moved or reused.
 
@@ -34,10 +34,10 @@ To release a change, raise the version in the same pull request: a provider's `V
 
 ## Providers
 
-Providers set up where a KScript project runs and what runs beside it, for [run environments](https://github.com/orimovo/kscript/blob/HEAD/docs/environments.md). Install one by name, like a library: it goes into the project's `providers/` folder, where every environment can use it with no import.
+Providers set up where a KScript project runs and what runs beside it, for [run environments](https://github.com/orimovo/kscript/blob/HEAD/docs/environments.md). Install one by name with `kscript provider add`: it goes into the project's `providers/` folder, where every environment can use it with no import. This repository is KScript's `kscript` provider namespace, so `docker` and `kscript/docker` name the same provider.
 
 ```sh
-kscript lib add docker
+kscript provider add docker
 ```
 
 | Provider | What it does |

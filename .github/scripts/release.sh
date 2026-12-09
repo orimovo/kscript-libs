@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Tags every library and provider whose version has no tag yet, at the commit being released, and pushes the new
-# tags. kscript lib add <name> installs the newest of them. A tag is never moved: projects pin the commit it named.
+# tags. kscript lib add <name> or kscript provider add <name> installs the newest of them. A tag is never moved: projects pin the commit it named.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 git fetch --quiet --tags origin
