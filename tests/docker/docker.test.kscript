@@ -18,13 +18,13 @@ fn shop(runs_as: script|site|service = site): Setup {
 
 describe(name: 'Docker') {
   test(name: 'the Dockerfile installs kscript and the packages, then copies the project in') {
-    $lines = Docker(kscript: '0.63.0', packages: ['git'])->dockerfile(@shop())
+    $lines = Docker(kscript: '0.65.3', packages: ['git'])->dockerfile(@shop())
     expect($lines->first(), equals: 'FROM debian:bookworm-slim')
     expect(
       $lines[1],
       equals: 'RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl libicu72 git && rm -rf /var/lib/apt/lists/*'
     )
-    expect($lines->contains('ARG KSCRIPT_VERSION=0.63.0'), same: true)
+    expect($lines->contains('ARG KSCRIPT_VERSION=0.65.3'), same: true)
     // Downloaded to a file first, so a failed download fails the build.
     expect($lines[3]->contains('-o /tmp/install-kscript.sh && '), same: true)
     expect($lines[3]->contains('|'), same: false)
@@ -184,7 +184,7 @@ describe(name: 'Docker') {
   }
 
   test(name: 'folders beside the project go into the image with it') {
-    $docker = Docker(kscript: '0.63.0', include: ['../public'])
+    $docker = Docker(kscript: '0.65.3', include: ['../public'])
     $lines = $docker->dockerfile(@shop())
     expect($lines->contains('WORKDIR /app/shop'), same: true)
     expect($lines->contains('COPY shop .'), same: true)
@@ -199,14 +199,14 @@ describe(name: 'Docker') {
   }
 
   test(name: 'kscript can be built from its release tag in the image') {
-    $lines = Docker(kscript: '0.63.0', source)->dockerfile(@shop())
+    $lines = Docker(kscript: '0.65.3', source)->dockerfile(@shop())
     expect(
       $lines->first(),
       equals: 'FROM mcr.microsoft.com/dotnet/sdk:10.0 AS kscript'
     )
     expect(
       $lines[1],
-      equals: 'RUN git clone --depth 1 --branch v0.63.0 https://github.com/orimovo/kscript /src'
+      equals: 'RUN git clone --depth 1 --branch v0.65.3 https://github.com/orimovo/kscript /src'
     )
     expect(
       $lines->contains('COPY --from=kscript /opt/kscript /opt/kscript'),
