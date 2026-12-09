@@ -41,12 +41,13 @@ jobs:
           path: libs
 
       # This revision has run environments (KScript.Run), a type's flag set by its name (Docker(mount)), ->service(data:, ready:)
-      # kscript test --parallel, and a Setup a test makes filled in by its providers.
+      # kscript test --parallel, a Setup a test makes filled in by its providers, the key type (@key, ->sign) and
+      # an @api response's .body, which the Let's Encrypt provider uses.
       - name: Check out a compatible KScript runtime
         uses: actions/checkout@v5
         with:
           repository: ${{ github.repository_owner }}/kscript
-          ref: dcfd0a322e881dfed793afb14c1dcffaabea93bf
+          ref: 2cb5dbfc8501e2f94b3aa979af3f896fb7d5e30e
           path: runtime
       - uses: actions/setup-dotnet@v5
         with:
