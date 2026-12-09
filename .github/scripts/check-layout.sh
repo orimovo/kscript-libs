@@ -13,7 +13,7 @@ for dir in libraries/*/ providers/*/; do
   dir=${dir%/}
   name=${dir#*/}
   kind=${dir%%/*}
-  if [ -n "${seen[$name]:-}" ]; then fail "$dir" "$name is in both ${seen[$name]} and $dir: kscript lib add $name must find one."; fi
+  if [ -n "${seen[$name]:-}" ]; then fail "$dir" "$name is in both ${seen[$name]} and $dir: one repository can't publish a library and a provider with the same name."; fi
   seen[$name]=$dir
   [[ "$name" =~ ^[a-z0-9][a-z0-9-]*$ ]] || fail "$dir" "Name folders in lower-case words joined by hyphens: $name."
   [ -f "$dir/README.md" ] || fail "$dir" "$dir has no README.md."
@@ -55,10 +55,11 @@ for dir in tests/*/ examples/*/; do
 done
 
 # Install by name: the repositories a library comes from are listed once, in KScript's library-sources.json.
-# A version after the name (kscript lib add docker@1.2.0) is fine.
+# A version after the name (kscript lib add isolink-connect@0.3.0, kscript provider add docker@1.2.0) is fine, and so is
+# a provider's namespace (kscript provider add kscript/docker).
 while IFS=: read -r file line _; do
-  fail "$file" "line $line installs from a named repository (owner/repo@name or a GitHub URL). Write kscript lib add <name>."
-done < <(grep -rnE 'kscript lib add [^ `]*(/[^ `]*@|github\.com/)' --include='*.md' --include='*.kscript' . || true)
+  fail "$file" "line $line installs from a named repository (owner/repo@name or a GitHub URL). Write kscript lib add <name> or kscript provider add <name>."
+done < <(grep -rnE 'kscript lib add [^ `]*(/[^ `]*@|github\.com/)|kscript provider add [^ `]*github\.com/' --include='*.md' --include='*.kscript' . || true)
 
 if [ "$problems" -gt 0 ]; then echo "$problems layout problem(s)."; exit 1; fi
 echo "Layout is fine: ${#seen[@]} libraries and providers."

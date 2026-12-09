@@ -3,7 +3,7 @@
 Gets a site's HTTPS certificate from [Let's Encrypt](https://letsencrypt.org) while the site runs, and renews it before it expires. `kscript serve` answers HTTPS itself, so the site needs no certbot, nginx or restart: the certificate is loaded as soon as it is written.
 
 ```sh
-kscript lib add lets-encrypt
+kscript provider add lets-encrypt
 ```
 
 ## Use it in an environment
