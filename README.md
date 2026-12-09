@@ -15,10 +15,16 @@ Each library lives in its own folder, with its tests and examples kept beside it
 | Folder | What it holds |
 | --- | --- |
 | `libraries/<name>/` | The library itself: its `kscript.json` (name, `library.version`, `library.entry`, runtime packages), README and source. This folder is what `kscript lib add` installs. |
-| `providers/<name>/` | Providers for KScript run environments. |
+| `providers/<name>/` | Providers for KScript run environments: `<name>.kscript`, a README and a `VERSION` file holding its version. |
 | `tests/<name>/` | The library's tests. Run them with `kscript test tests/<name>`. |
 | `examples/<name>/` | Runnable examples. |
 | `.github/workflows/<name>.yml` | The library's CI. |
+
+## Versions
+
+Every library and provider here has its own versions, released as tags with its name in front: `docker/v1.2.0`, `isolink-connect/v0.3.0`. `kscript lib add docker` installs the newest release, and `kscript lib add docker@1.2.0` (or `docker@1` for the newest 1.x) installs another. The project's `kscript.json` records the version and the commit it was tagged at, `kscript lib restore` reinstalls that commit, and `kscript lib update docker` moves to a newer release.
+
+To release a change, raise the version in the same pull request: a provider's `VERSION` file, or `library.version` in a library's `kscript.json`. Follow [semantic versioning](https://semver.org): the first number for a change that breaks projects using it, the second for a new feature, the third for a fix. When the pull request lands on `main`, the Release workflow tags that commit `<name>/v<version>`. A pull request that changes something already released without raising its version gets a warning. Tags are never moved or reused.
 
 ## Libraries
 
