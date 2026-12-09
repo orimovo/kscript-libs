@@ -98,7 +98,7 @@ type Server extends Provider {
   fn upload(setup: Setup, from: string, to: string): int {
     if not $this->ready() => return 2
     if $to->contains('..') or $to->starts_with('/') or $to == '' {
-      echo "--to is a path below {.folder}, such as v/0.63.0, not {$to}."
+      echo "--to is a path below {.folder}, such as v/0.65.3, not {$to}."
       return 2
     }
     $incoming = ".incoming-{$to->replace('/', '-')}"

@@ -25,7 +25,7 @@ environment local(default) {
 
 | Field | Default | What it sets |
 | --- | --- | --- |
-| `kscript` | kscript.json's `"kscript"`, else the newest | The kscript release the image installs, such as `'0.63.0'` |
+| `kscript` | kscript.json's `"kscript"`, else the newest | The kscript release the image installs, such as `'0.65.3'` |
 | `source` | `false` | Build kscript from that release's tag in the image instead of downloading it: `Docker(source)` |
 | `base` | `'debian:bookworm-slim'` | The image the project's image is built on |
 | `packages` | `[]` | More system packages to install, by their Debian names: `packages: ['git', 'imagemagick']` |
