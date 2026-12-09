@@ -40,7 +40,7 @@ environment production {
 | `kscript deploy` | Builds the image, tags it with the commit (`GITHUB_SHA`, else `git rev-parse HEAD`), pushes it, ships the compose file and the project files the containers mount, starts the new image and waits for `->check()` |
 | `kscript deploy --plan` | Lists those steps without doing them |
 | `kscript deploy --rollback` | Starts the image that ran before the last deploy again |
-| `kscript deploy --upload dist --to v/0.63.0` | Copies `dist/` to `v/0.63.0` in the deploy folder as one compressed stream, replacing what was there in one step, then runs the `on_upload` scripts |
+| `kscript deploy --upload dist --to v/0.65.3` | Copies `dist/` to `v/0.65.3` in the deploy folder as one compressed stream, replacing what was there in one step, then runs the `on_upload` scripts |
 
 ## Options
 
