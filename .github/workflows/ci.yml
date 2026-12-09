@@ -15,14 +15,19 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # Every library and provider has a README and tests, names are unique across libraries/ and providers/,
+  # Every library and provider has a README, tests and a version, names are unique across libraries/ and providers/,
   # manifests match their folders, and docs install by bare name (kscript lib add <name>).
   layout:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
       - run: .github/scripts/check-layout.sh
+      # A changed library or provider whose version is already released: a warning to raise it (README "Versions").
+      - if: github.event_name == 'pull_request'
+        run: .github/scripts/check-versions.sh "${{ github.event.pull_request.base.sha }}"
 
   # Every provider and its tests: checked with warnings as errors, formatted, and tested. Providers are found by
   # folder, so a new one is covered without editing this file.
