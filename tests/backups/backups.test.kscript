@@ -1,0 +1,156 @@
+import KScript.Run
+import "../../providers/backups/backups.kscript"
+import "../../providers/postgres/postgres.kscript"
+import "../../providers/mysql/mysql.kscript"
+import "../../providers/docker/docker.kscript"
+
+/// A shop in Docker with a database, as an environment's build would leave it
+/// before Backups adds its part.
+fn shop(database: any): Setup {
+  $setup = Setup(name: 'production', root: '/work/shop')
+  $setup->run(in: Docker(image: 'ghcr.io/shop/web'), as: site, port: 8080)
+  $database->provide($setup)
+  return $setup
+}
+
+/// The service a setup has under a name, or an empty map.
+fn service(setup: Setup, name: string): map =>
+  $setup.services->find(fn(s) => $s.name == $name) ?? {}
+
+describe(name: 'Backups') {
+  test(name: 'it backs up the database with its own image, every day by default') {
+    $setup = @shop(Postgres(database: 'orders', password: 'p4ss'))
+    Backups()->provide($setup)
+
+    $backups = @service($setup, 'backups')
+    expect($backups.image, equals: 'postgres:17-alpine')
+    expect($backups.folders, equals: { '/backups': 'backups' })
+    expect($backups.variables.DB_NAME, equals: 'orders')
+    expect($backups.variables.DB_USER, equals: 'app')
+    expect($backups.variables.DB_PASSWORD, equals: 'p4ss')
+    expect($backups.variables.KEEP, equals: '7')
+    expect($backups.variables.EVERY, equals: '86400')
+    expect($backups.variables.BACKUP_SCRIPT, contains: 'pg_dump')
+    // Compose reads $ as the start of a variable, so the script's are doubled.
+    expect($backups.variables.BACKUP_SCRIPT, contains: '"$$DB_NAME"')
+  }
+
+  test(name: 'MySQL and MariaDB are dumped with their own tools') {
+    $mysql = @shop(MySql(database: 'orders'))
+    Backups(keep: 3, every: 6h)->provide($mysql)
+    $backups = @service($mysql, 'backups')
+    expect($backups.image, equals: 'mysql:8.4')
+    expect($backups.variables.BACKUP_SCRIPT, contains: 'mysqldump')
+    expect($backups.variables.BACKUP_SCRIPT, contains: 'MYSQL_PWD')
+    expect($backups.variables.EVERY, equals: '21600')
+
+    $maria = Setup(name: 'production', root: '/work/shop')
+    $maria->service(
+      name: 'mariadb',
+      image: 'mariadb:11',
+      variables: {
+        MARIADB_DATABASE: 'orders',
+        MARIADB_USER: 'shop',
+        MARIADB_PASSWORD: 'p4ss',
+      },
+    )
+    Backups()->provide($maria)
+    $source = Backups()->source($maria)
+    expect($source.kind, equals: 'mariadb')
+    expect($source.user, equals: 'shop')
+    expect(
+      @service($maria, 'backups').variables.BACKUP_SCRIPT,
+      contains: 'mariadb-dump'
+    )
+  }
+
+  test(name: 'not scheduled, there is no service, only the backup before each deploy') {
+    $setup = @shop(Postgres())
+    Backups(not scheduled)->provide($setup)
+    expect(@service($setup, 'backups'), equals: {})
+    expect(
+      Backups(not scheduled, not before_deploy)->provide($setup),
+      throws: Validation
+    )
+  }
+
+  test(name: 'it needs one database, put before it') {
+    expect(
+      Backups()->provide(Setup(name: 'production', root: '/work/shop')),
+      throws: Validation
+    )
+    $two = @shop(Postgres())
+    MySql()->provide($two)
+    expect(Backups()->provide($two), throws: Validation)
+    Backups(database: 'mysql')->provide($two)
+    expect(@service($two, 'backups').image, equals: 'mysql:8.4')
+    expect(Backups(keep: 0)->provide(@shop(Postgres())), throws: Validation)
+  }
+
+  test(name: 'Docker mounts the folder so the backups can be written to it') {
+    $setup = @shop(Postgres())
+    Backups(folder: 'data/backups')->provide($setup)
+    $compose = Docker(image: 'ghcr.io/shop/web')
+      ->compose_file($setup, image: 'ghcr.io/shop/web:abc')
+    expect(
+      $compose.services.backups.volumes,
+      equals: ['./data/backups:/backups']
+    )
+    expect(
+      $compose.services.backups.command,
+      equals: 'sh -c ' + "'" + 'eval "$$BACKUP_SCRIPT"' + "'"
+    )
+  }
+
+  test(name: 'a bucket gets a copy of the folder, with the oldest removed too') {
+    $setup = @shop(Postgres())
+    $backups = Backups(
+      bucket: 'shop-backups',
+      prefix: '/nightly/',
+      region: 'auto',
+      endpoint: 'https://example.r2.cloudflarestorage.com',
+      access_key: 'AKIA',
+      secret_key: 'a$b',
+    )
+    $backups->provide($setup)
+    $copy = @service($setup, 'backups-copy')
+    expect($copy.image, equals: 'rclone/rclone')
+    expect($copy.files, equals: { '/backups': 'backups' })
+    expect($copy.entrypoint, equals: 'sh')
+    expect($copy.variables.TARGET, equals: 'bucket:shop-backups/nightly')
+    expect($copy.variables.RCLONE_CONFIG_BUCKET_PROVIDER, equals: 'Other')
+    expect($copy.variables.RCLONE_CONFIG_BUCKET_REGION, equals: 'auto')
+    expect(
+      $copy.variables.RCLONE_CONFIG_BUCKET_SECRET_ACCESS_KEY,
+      equals: 'a$$b'
+    )
+    expect($copy.variables.COPY_SCRIPT, contains: 'rclone sync -q /backups')
+
+    $aws = @shop(Postgres())
+    Backups(bucket: 'shop', access_key: 'AKIA', secret_key: 'key')->provide($aws)
+    $to_aws = @service($aws, 'backups-copy').variables
+    expect($to_aws.RCLONE_CONFIG_BUCKET_PROVIDER, equals: 'AWS')
+    expect($to_aws.RCLONE_CONFIG_BUCKET_ENDPOINT ?? null, same: null)
+
+    expect(
+      Backups(bucket: 'shop-backups')->provide(@shop(Postgres())),
+      throws: Validation
+    )
+  }
+
+  test(name: 'before a deploy it dumps from the running database on the server') {
+    $setup = @shop(Postgres())
+    $text = Backups()->deploy_script(Backups()->source($setup))
+    expect(
+      $text,
+      contains: 'exec -T -e PGPASSWORD="$DB_PASSWORD" "$DB_SERVICE" pg_dump'
+    )
+    expect($text, contains: 'backup before-deploy')
+    expect($text, contains: 'nothing is deployed here yet')
+
+    // Only a deploy provider that runs commands where it deploys can.
+    $setup->deploy(to: Docker())
+    Backups()->deploying($setup)
+    Backups(not before_deploy)->deploying($setup)
+  }
+}

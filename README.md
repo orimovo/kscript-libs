@@ -42,6 +42,7 @@ kscript provider add docker
 
 | Provider | What it does |
 | --- | --- |
+| [`backups`](providers/backups/README.md) | Backs up the database before each `kscript deploy` and on a schedule, keeping the newest few, with a copy in an S3 bucket if you like |
 | [`caddy`](providers/caddy/README.md) | Caddy in front of the project on ports 80 and 443, with HTTPS certificates it gets and renews itself |
 | [`docker`](providers/docker/README.md) | Runs the project in Docker with the services the other providers describe, from a Dockerfile and compose.yaml it writes each time it starts |
 | [`fly`](providers/fly/README.md) | Deploys the project to Fly.io, building its image on Fly's builders: `kscript deploy` |

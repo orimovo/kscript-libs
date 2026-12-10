@@ -60,6 +60,8 @@ environment production {
 
 ## On the machine
 
-The deploy folder holds `compose.yaml`, the project files the containers mount (an nginx config, say), `.images` (the image running now), `.images.history` (the ones kept for `--rollback`, newest first), `.secret` and `.docker/`, the registry login, kept apart from the user's own. The check runs `curl` inside the project's container, against the setup's port and `->check()` path; without a check, the container running is enough.
+The deploy folder holds `compose.yaml`, the project files the containers mount (an nginx config, say), the folders services write to (such as `backups/`, made by the deploy user so it can write there too), `.images` (the image running now), `.images.history` (the ones kept for `--rollback`, newest first), `.secret` and `.docker/`, the registry login, kept apart from the user's own. The check runs `curl` inside the project's container, against the setup's port and `->check()` path; without a check, the container running is enough.
+
+Other providers can run commands there before a deploy with `remote(script, variables)`: a shell script run in the deploy folder, with the variables set first, sent over SSH's standard input so no secret shows in a command line. It returns the script's exit code. The `backups` provider dumps the database this way.
 
 A folder that something else deployed before (its own compose file and containers) can be moved over as it is: the first `kscript deploy` takes over a container that holds the name the environment gives its own (`->run(name:)`), and the image `kscript deploy` puts back on a failed check is only ever one it deployed itself.

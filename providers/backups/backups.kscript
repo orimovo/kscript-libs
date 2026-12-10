@@ -1,0 +1,302 @@
+import KScript.Run
+
+/// Backs up the project's database before each kscript deploy, and on a
+/// schedule while it runs, keeping the newest few:
+/// $setup->provide([Postgres, Backups(keep: 7, every: 1d)]). It works with
+/// the postgres, mysql and mariadb providers, dumping with the database's own
+/// image so the dump tool always matches the server. Backups are gzipped SQL
+/// files in a folder (in the deploy folder on a server), copied to an S3
+/// bucket as well when it names one.
+type Backups extends Provider {
+  /// How many backups are kept: the oldest go once there are more.
+  keep: int = 7
+
+  /// True to make backups on a schedule while the project runs, besides the
+  /// one before each deploy: Backups(not scheduled) makes them only before
+  /// deploys.
+  scheduled: bool = true
+
+  /// How often a scheduled backup is made.
+  every: duration = 1d
+
+  /// True to back up before each kscript deploy, once something is deployed.
+  before_deploy: bool = true
+
+  /// The folder the backups go in: in the project here, in the deploy folder
+  /// on a server.
+  folder: string = 'backups'
+
+  /// Which database service to back up, when the setup has more than one:
+  /// postgres, mysql or mariadb.
+  database?: string
+
+  /// An S3 bucket (or one on any S3-compatible service) that keeps a copy of
+  /// the folder: the same backups, the oldest removed from it too.
+  bucket?: string
+
+  /// The folder in the bucket the backups go in.
+  prefix: string = ''
+
+  /// The bucket's region.
+  region: string = 'us-east-1'
+
+  /// An S3-compatible service's address, such as Cloudflare R2's or a MinIO
+  /// server's: AWS's without one.
+  endpoint?: string
+
+  /// The access key and secret that can write to the bucket.
+  access_key?: string
+  secret_key?: string
+
+  /// How often the folder is copied to the bucket.
+  copy_every: duration = 1m
+
+  /// Adds the backups service, which makes a backup every so often, and the
+  /// one that copies them to the bucket.
+  fn provide(setup: Setup) {
+    if .keep < 1 {
+      throw Validation "Backups keeps at least one backup, not {.keep}: \
+        Backups(keep: 7)."
+    }
+    if not .scheduled and not .before_deploy {
+      throw Validation "Backups makes no backups when it is neither scheduled \
+        nor before_deploy: leave one of them on."
+    }
+    $source = $this->source($setup)
+    if .scheduled {
+      $setup->service(
+        name: 'backups',
+        image: $source.image,
+        folders: { '/backups': .folder },
+        command: 'sh -c ' + "'" + 'eval "$$BACKUP_SCRIPT"' + "'",
+        variables: $this->secrets($source) + {
+          BACKUP_SCRIPT: $this->schedule_script($source)->replace('$', '$$'),
+        },
+        memory: '256m',
+      )
+    }
+    if .bucket != null => $this->copies($setup)
+  }
+
+  /// Backs up the database on the server before the deploy provider swaps
+  /// anything: an error stops the deploy, with nothing deployed.
+  fn deploying(setup: Setup) {
+    if not .before_deploy => return
+    $target = $setup.deploys_to
+    if $target == null => return
+    if $this->name_of($target) != 'Server' {
+      echo "Backups: {$this->name_of($target)} can't run commands where it \
+        deploys, so there is no backup before this deploy."
+      return
+    }
+    $source = $this->source($setup)
+    $code = $target->remote(
+      $this->deploy_script($source),
+      $this->secrets($source)
+    )
+    if $code != 0 {
+      throw Validation "Backups couldn't back up {$source.service} before \
+        deploying (exit {$code}), so nothing was deployed."
+    }
+  }
+
+  /// The database service to back up: its name, the kind of database, its
+  /// image, and the database, user and password the provider set.
+  fn source(setup: Setup): map {
+    // The backups service runs the database's image too, but isn't one.
+    $databases = $setup.services->filter(
+      fn(s) => $s.name != 'backups' and $this->kind($s) != null
+    )
+    if .database != null {
+      $databases = $databases->filter(fn(s) => $s.name == .database)
+    }
+    if $databases->count() == 0 {
+      $named = .database != null ? "a {.database} service" : 'a database'
+      throw Validation "Backups found {$named} to back up: put Postgres, \
+        MySql or MariaDb before Backups in ->provide([Postgres, Backups])."
+    }
+    if $databases->count() > 1 {
+      $names = $databases->map(fn(s) => $s.name)->join(', ')
+      throw Validation "Backups found more than one database ({$names}): \
+        name the one to back up, Backups(database: '{$databases[0].name}')."
+    }
+    $service = $databases[0]
+    $kind = $this->kind($service)
+    $variables = $service.variables
+    $family = $kind == 'postgres' ? 'POSTGRES' : 'MYSQL'
+    $maria = $kind == 'mariadb'
+    return {
+      service: $service.name,
+      kind: $kind,
+      image: $service.image,
+      database: $variables["{$family}_DATABASE"] ??
+      ($maria ? $variables.MARIADB_DATABASE ?? null : null) ??
+      $variables.POSTGRES_DB ??
+      '',
+      user: $variables["{$family}_USER"] ??
+      ($maria ? $variables.MARIADB_USER ?? null : null) ??
+      '',
+      password: $variables["{$family}_PASSWORD"] ??
+      ($maria ? $variables.MARIADB_PASSWORD ?? null : null) ??
+      '',
+    }
+  }
+
+  /// The kind of database a service runs, from its image: postgres, mysql or
+  /// mariadb, else null.
+  fn kind(service: map): string? {
+    $image = ($service.image ?? '')->lower()
+    $name = $image->split('/')->last()->split(':')->first()
+    if $name->contains('postgres') or $name == 'postgis' => return 'postgres'
+    if $name->contains('mariadb') => return 'mariadb'
+    if $name->contains('mysql') => return 'mysql'
+    return null
+  }
+
+  /// The command that writes the database as SQL to standard output, reaching
+  /// it at a host (or, without one, from inside its own container).
+  fn dump_command(kind: string, host: string? = null): string {
+    $at = $host != null ? "-h {$host} " : ''
+    if $kind == 'postgres' {
+      return 'pg_dump --clean --if-exists --no-owner ' + $at +
+        '-U "$DB_USER" -d "$DB_NAME"'
+    }
+    $tool = $kind == 'mariadb' ? 'mariadb-dump' : 'mysqldump'
+    return $tool + ' --single-transaction --routines --triggers' +
+      ' --no-tablespaces ' + $at + '-u "$DB_USER" "$DB_NAME"'
+  }
+
+  /// The variable the dump tool reads the password from.
+  fn password_variable(kind: string): string =>
+    $kind == 'postgres' ? 'PGPASSWORD' : 'MYSQL_PWD'
+
+  /// The script the backups service runs: a backup every so often, forever.
+  fn schedule_script(source: map): string {
+    $password = $this->password_variable($source.kind)
+    $dump = $this->dump_command($source.kind, host: $source.service)
+    return $this->shared(dump: $dump, folder: '/backups') +
+      ```sh
+      export __PASSWORD__="$DB_PASSWORD"
+      echo "Backing up $DB_NAME every $EVERY s, keeping $KEEP."
+      while :; do
+        sleep "$EVERY"
+        backup scheduled || echo "The backup of $DB_NAME failed." >&2
+      done
+      ```->replace('__PASSWORD__', $password)
+  }
+
+  /// The script kscript deploy runs on the server, in the deploy folder,
+  /// before the deploy: a backup from the running database's container.
+  fn deploy_script(source: map): string {
+    $password = $this->password_variable($source.kind)
+    $dump = 'docker compose --env-file .images -f compose.yaml exec -T' +
+      " -e {$password}=" + '"$DB_PASSWORD" "$DB_SERVICE" ' +
+      $this->dump_command($source.kind)
+    return $this->shared(dump: $dump, folder: .folder) +
+      ```sh
+      if [ ! -f .images ] || [ ! -f compose.yaml ]; then
+        echo "Backups: nothing is deployed here yet, so there is nothing to back up."
+        exit 0
+      fi
+      running=$(docker compose --env-file .images -f compose.yaml ps -q --status running "$DB_SERVICE" 2>/dev/null || true)
+      if [ -z "$running" ]; then
+        echo "Backups: $DB_SERVICE isn't running here, so there is nothing to back up."
+        exit 0
+      fi
+      backup before-deploy
+      ```
+  }
+
+  /// The shell functions both scripts share: backup <reason> writes a gzipped
+  /// dump into the folder under a name that sorts by time, then removes the
+  /// oldest past keep.
+  fn shared(dump: string, folder: string): string =>
+    ```sh
+    BACKUPS='__FOLDER__'
+    backup() {
+      mkdir -p "$BACKUPS"
+      name="$(date -u +%Y-%m-%d-%H%M%S)-$DB_NAME-$1.sql.gz"
+      # Dumped first, then gzipped: a failed dump never stands in for a backup.
+      if ! __DUMP__ > "$BACKUPS/.$name.part"; then
+        rm -f "$BACKUPS/.$name.part"
+        return 1
+      fi
+      gzip -f "$BACKUPS/.$name.part"
+      mv "$BACKUPS/.$name.part.gz" "$BACKUPS/$name"
+      ls -1 "$BACKUPS" | grep -E '\.sql\.gz$' | sort -r | tail -n +"$((KEEP + 1))" | while read -r old; do
+        rm -f "$BACKUPS/$old"
+      done
+      echo "Backed up $DB_NAME to $BACKUPS/$name"
+    }
+    ```
+      ->replace('__FOLDER__', $folder)
+      ->replace('__DUMP__', $dump) + @char_of(10)
+
+  /// The variables the scripts read: the database, who to connect as, how
+  /// many backups to keep and how often to make one.
+  fn secrets(source: map): map => {
+    DB_SERVICE: $source.service,
+    DB_NAME: $source.database,
+    DB_USER: $source.user,
+    DB_PASSWORD: $source.password,
+    KEEP: "{.keep}",
+    EVERY: "{.every.seconds}",
+  }
+
+  /// Adds the service that copies the folder to the bucket every so often,
+  /// with rclone, and removes from it those the folder no longer has.
+  private fn copies(setup: Setup) {
+    if .access_key == null or .secret_key == null {
+      throw Validation "Backups needs access_key: and secret_key: to copy to \
+        the bucket {.bucket}: set them from environment variables."
+    }
+    $target = [.bucket ?? '', .prefix->trim('/')]
+      ->filter(fn(part) => $part != '')
+      ->join('/')
+    // Compose reads $ as the start of a variable, so each is doubled.
+    $variables = {
+      RCLONE_CONFIG_BUCKET_TYPE: 's3',
+      RCLONE_CONFIG_BUCKET_PROVIDER: .endpoint == null ? 'AWS' : 'Other',
+      RCLONE_CONFIG_BUCKET_ACCESS_KEY_ID: (.access_key ?? '')
+        ->replace('$', '$$'),
+      RCLONE_CONFIG_BUCKET_SECRET_ACCESS_KEY: (.secret_key ?? '')->replace(
+        '$',
+        '$$'
+      ),
+      RCLONE_CONFIG_BUCKET_REGION: .region,
+      TARGET: "bucket:{$target}"->replace('$', '$$'),
+      COPY_EVERY: "{.copy_every.seconds}",
+    }
+    if .endpoint != null {
+      $variables.RCLONE_CONFIG_BUCKET_ENDPOINT = .endpoint->replace('$', '$$')
+    }
+    $setup->service(
+      name: 'backups-copy',
+      image: 'rclone/rclone',
+      files: { '/backups': .folder },
+      entrypoint: 'sh',
+      command: '-c ' + "'" + 'eval "$$COPY_SCRIPT"' + "'",
+      variables: $variables + {
+        COPY_SCRIPT: $this->copy_script()->replace('$', '$$'),
+      },
+      memory: '128m',
+    )
+  }
+
+  /// The script the copy service runs: the folder synced to the bucket every
+  /// so often, forever.
+  fn copy_script(): string =>
+    ```sh
+    echo "Copying /backups to $TARGET every $COPY_EVERY s."
+    while :; do
+      rclone sync -q /backups "$TARGET" --exclude '.*' || echo "Copying the backups to $TARGET failed." >&2
+      sleep "$COPY_EVERY"
+    done
+    ```
+
+  /// A provider's name: its type's name, for the type itself or one with
+  /// options.
+  private fn name_of(provider: any): string => $provider->type() == 'type'
+    ? "{$provider}"
+    : $provider->type()
+}
