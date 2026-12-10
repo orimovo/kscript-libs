@@ -46,6 +46,7 @@ kscript provider add docker
 | [`lets-encrypt`](providers/lets-encrypt/README.md) | Gets the site's HTTPS certificate from Let's Encrypt while it runs, and renews it, with no restart |
 | [`mailpit`](providers/mailpit/README.md) | Mailpit beside the project, catching every email it sends in an inbox at localhost:8025 |
 | [`mariadb`](providers/mariadb/README.md) | MariaDB beside the project, with the main database connection pointed at it |
+| [`meilisearch`](providers/meilisearch/README.md) | Meilisearch beside the project, with searchable models and `@search()` indexes kept in it |
 | [`mysql`](providers/mysql/README.md) | MySQL beside the project, with the main database connection pointed at it |
 | [`nginx`](providers/nginx/README.md) | nginx in front of the project, serving folders of files itself and passing the rest to the project |
 | [`postgres`](providers/postgres/README.md) | PostgreSQL beside the project, with the main database connection pointed at it |
