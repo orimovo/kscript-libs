@@ -1,0 +1,399 @@
+import KScript.Run
+import KScript.IO
+import KScript.Math
+
+/// Deploys to Fly.io: ->deploy(to: Fly(app: 'shop', region: 'lhr')). kscript
+/// deploy writes the app's fly.toml from the setup, has Fly build the image
+/// from Docker's Dockerfile, rolls it out and waits for ->check(). If the new
+/// machines don't pass the check, the image that ran before comes back.
+type Fly extends Provider {
+  /// The Fly app's name: the project folder's name by default.
+  app?: string
+
+  /// The Fly organisation a new app is made in.
+  org?: string
+
+  /// The region the app's machines run in, such as 'lhr' or 'iad'.
+  region?: string
+
+  /// The deploy token, as text (a CI secret). Without one, flyctl uses
+  /// FLY_API_TOKEN or the login on this machine.
+  token?: string
+
+  /// Each machine's memory, such as '512mb' or '1gb'.
+  memory: string = '512mb'
+
+  /// Each machine's shared CPUs.
+  cpus: int = 1
+
+  /// How many machines keep running.
+  machines: int = 1
+
+  /// True to stop machines when no requests come and start them again on the
+  /// next one, so an idle app costs nothing.
+  stop_when_idle: bool = false
+
+  /// True to send plain HTTP requests on to HTTPS.
+  https: bool = true
+
+  /// A Fly volume for KScript's data (storage, users, sessions), made on the
+  /// first deploy, so it outlives the machines: 'shop_data'.
+  volume?: string
+
+  /// The volume's size in GB.
+  volume_size: int = 1
+
+  /// Variables made once on Fly, random, and kept there as secrets:
+  /// ['APP_KEY'].
+  secrets: list = []
+
+  /// How Fly swaps the machines to the new image.
+  strategy: rolling|immediate|bluegreen|canary = rolling
+
+  /// How long the new machines may take to pass the check.
+  wait: duration = 120s
+
+  /// Fly adds nothing to the setup.
+  fn provide(setup: Setup) {
+  }
+
+  /// What kscript deploy does, step by step, for kscript deploy --plan.
+  fn plan(setup: Setup): list {
+    $check = $setup.health != null ? "GET {$setup.health.path} answers" : 'the \
+      machines are running'
+    $steps = [
+      "write fly.toml for {$this->app_name($setup)} into .kscript/fly",
+      "set the secrets {.secrets->join(', ')} once, if they aren't set",
+      "create the volume {.volume ?? ''} ({.volume_size} GB) if it isn't there",
+      "build the image on Fly from Docker's Dockerfile, tagged with the commit",
+      "roll it out ({.strategy}) to {$this->machine_count()} with {.memory} each",
+      "wait up to {.wait.seconds} s until {$check}, else put the last image back",
+    ]
+    if .secrets->is_empty() => $steps = $steps->reject(
+      fn(s) => $s->starts_with('set the secrets')
+    )
+    if .volume == null => $steps = $steps->reject(
+      fn(s) => $s->starts_with('create the volume')
+    )
+    return $steps
+  }
+
+  /// Writes fly.toml and the Dockerfile, sets up the app, builds and rolls out
+  /// the new image and waits for the check. Returns 0 once it is live.
+  fn deploy(setup: Setup): int {
+    if not $this->fits($setup) => return 2
+    $docker = $this->docker($setup)
+    $this->write_files($setup, $docker)
+    if $this->create_app($setup) != 0 => return 1
+    if $this->make_secrets($setup) != 0 => return 1
+    if $this->make_volume($setup) != 0 => return 1
+    $previous = $this->live_image($setup)
+    $code = $this->flyctl(
+      $setup,
+      [
+        'deploy',
+        $this->context($setup, $docker),
+        '--config',
+        $this->config_path($setup),
+        '--dockerfile',
+        @join_path($setup.root, '.kscript', 'docker', 'Dockerfile'),
+        '--ignorefile',
+        @join_path($setup.root, '.kscript', 'docker', 'Dockerfile.dockerignore'),
+        '--remote-only',
+        '--image-label',
+        $this->tag($setup),
+        '--strategy',
+        .strategy,
+        '--wait-timeout',
+        "{.wait.seconds}s",
+      ]
+    )
+    if $code == 0 => return 0
+    if $previous == '' => return 1
+    echo "The new image didn't go live: putting {$previous} back."
+    $this->deploy_image($setup, $previous)
+    return 1
+  }
+
+  /// Rolls out the image that ran before the live one again.
+  fn rollback(setup: Setup): int {
+    if not $this->fits($setup) => return 2
+    $docker = $this->docker($setup)
+    $this->write_files($setup, $docker)
+    $images = $this->images($setup)
+    if $images->count() < 2 {
+      echo "There is no earlier image of {$this->app_name($setup)} to go back \
+        to."
+      return 1
+    }
+    return $this->deploy_image($setup, $images[1])
+  }
+
+  /// fly.toml's lines: the app, its region, variables, HTTP service, check,
+  /// volume and machine size.
+  fn config_file(setup: Setup): list {
+    $lines = ["app = {$this->quoted($this->app_name($setup))}"]
+    if .region != null => $lines = $lines + ["primary_region = {$this->quoted(.region)}"]
+    $lines = $lines + ['', '[env]']
+    for name, value in $this->variables($setup) {
+      $lines = $lines + ["  {$name} = {$this->quoted("{$value}")}"]
+    }
+    if $setup.runs_as == 'site' {
+      $lines = $lines + [
+        '',
+        '[http_service]',
+        "  internal_port = {$setup.port ?? 8080}",
+        "  force_https = {.https}",
+        "  auto_stop_machines = {$this->quoted(.stop_when_idle ? 'stop' : 'off')}",
+        '  auto_start_machines = true',
+        "  min_machines_running = {.stop_when_idle ? 0 : .machines}",
+      ]
+      if $setup.health != null {
+        $lines = $lines + [
+          '',
+          '  [[http_service.checks]]',
+          '    grace_period = "10s"',
+          "    interval = {$this->quoted("{$setup.health.every.seconds}s")}",
+          "    timeout = {$this->quoted("{$setup.health.timeout.seconds}s")}",
+          '    method = "GET"',
+          "    path = {$this->quoted($setup.health.path)}",
+        ]
+      }
+    }
+    if .volume != null {
+      $lines = $lines + [
+        '',
+        '[[mounts]]',
+        "  source = {$this->quoted(.volume)}",
+        '  destination = "/var/lib/kscript"',
+      ]
+    }
+    return $lines + [
+      '',
+      '[[vm]]',
+      "  memory = {$this->quoted(.memory)}",
+      "  cpus = {.cpus}",
+    ]
+  }
+
+  /// True when the setup can go to Fly: it runs in Docker, with no services
+  /// beside it or project files mounted, which Fly has no place for.
+  private fn fits(setup: Setup): bool {
+    $runtime = $setup.runs_in
+    $name = $runtime == null
+      ? ''
+      : $runtime->type() == 'type' ? "{$runtime}" : $runtime->type()
+    if $name != 'Docker' {
+      echo "Fly builds the project's image from Docker's Dockerfile: write \
+        ->run(in: Docker) in the environment."
+      return false
+    }
+    $beside = $setup.services->filter(fn(s) => $s.image != null)
+    if $beside->count() > 0 {
+      $names = $beside->map(fn(s) => $s.name)->join(', ')
+      echo "Fly runs only the project, not {$names} beside it: use a database \
+        of Fly's own (fly postgres create) and put its connection in \
+        ->config(), or deploy with Server."
+      return false
+    }
+    if $this->docker($setup).files->count() > 0 {
+      echo "Fly mounts no project files into the machines: the image holds \
+        the project already, so leave Docker's files: out."
+      return false
+    }
+    return true
+  }
+
+  /// The setup's Docker: the one it runs in, with its options, or Docker's
+  /// own defaults for ->run(in: Docker).
+  private fn docker(setup: Setup): Docker {
+    $runtime = $setup.runs_in
+    return $runtime->type() == 'type' ? Docker() : $runtime
+  }
+
+  /// How many machines run, in words: one machine, 3 machines.
+  private fn machine_count(): string =>
+    .machines == 1 ? 'one machine' : "{.machines} machines"
+
+  /// The app's name on Fly.
+  private fn app_name(setup: Setup): string =>
+    .app ?? @file($setup.root).name->lower()->replace(/[^a-z0-9-]+/, '-')
+
+  /// The variables the machines start with: the environment's own and the
+  /// ones that tell kscript which environment it runs in.
+  private fn variables(setup: Setup): map => {
+    KSCRIPT_ENV: $setup.name,
+    KSCRIPT_ENVIRONMENT_INSIDE: '1',
+    KSCRIPT_ENVIRONMENT_CONFIG: $setup.settings->convert(to: json),
+  } + $setup.variables
+
+  /// Text as a TOML string: JSON's quoting is TOML's too.
+  private fn quoted(text: string): string => $text->convert(to: json)
+
+  /// Where fly.toml is written.
+  private fn config_path(setup: Setup): string =>
+    @join_path($setup.root, '.kscript', 'fly', 'fly.toml')
+
+  /// Writes fly.toml, and Docker's Dockerfile and ignore file.
+  private fn write_files(setup: Setup, docker: Docker) {
+    @write($this->config_path($setup), $this->config_file($setup), as: lines)
+    $folder = @join_path($setup.root, '.kscript', 'docker')
+    for name, content in $docker->build_files($setup) {
+      if $content->is_a(list) => @write(
+        @join_path($folder, $name),
+        $content,
+        as: lines
+      )
+    }
+  }
+
+  /// The folder Fly's builder gets: the project, or the folder above it when
+  /// the image includes folders beside the project.
+  private fn context(setup: Setup, docker: Docker): string =>
+    $docker.include->count() > 0 ? @join_path($setup.root, '..') : $setup.root
+
+  /// Makes the app on Fly if it isn't there yet.
+  private fn create_app(setup: Setup): int {
+    $name = $this->app_name($setup)
+    if $this->flyctl($setup, ['status', '--app', $name], quiet) == 0 => return 0
+    echo "Creating the Fly app {$name}"
+    $owner = .org != null ? ['--org', .org] : []
+    return $this->flyctl($setup, ['apps', 'create', $name] + $owner)
+  }
+
+  /// Sets each secret that isn't set yet to a random value, staged for the
+  /// deploy. The values go over flyctl's standard input, never its command
+  /// line.
+  private fn make_secrets(setup: Setup): int {
+    if .secrets->is_empty() => return 0
+    $listed = $this->flyctl_output($setup, ['secrets', 'list', '--json'])
+    $have = $listed == ''
+      ? []
+      : $listed->convert(from: json)->map(fn(s) => $s.Name ?? $s.name)
+    $lines = .secrets
+      ->reject(fn(name) => $have->contains($name))
+      ->map(fn(name) => "{$name}={@random_bytes(36, format: base64url)}")
+    if $lines->is_empty() => return 0
+    return $this->flyctl(
+      $setup,
+      ['secrets', 'import', '--stage'],
+      input: $lines->join(@char_of(10)) + @char_of(10)
+    )
+  }
+
+  /// Makes the volume in the app's region if it isn't there yet.
+  private fn make_volume(setup: Setup): int {
+    if .volume == null => return 0
+    $listed = $this->flyctl_output($setup, ['volumes', 'list', '--json'])
+    $have = $listed == ''
+      ? []
+      : $listed->convert(from: json)->map(fn(v) => $v.name ?? $v.Name)
+    if $have->contains(.volume) => return 0
+    if .region == null {
+      echo "Fly needs region: to make the volume {.volume} in, such as 'lhr'."
+      return 1
+    }
+    return $this->flyctl(
+      $setup,
+      [
+        'volumes',
+        'create',
+        .volume,
+        '--region',
+        .region,
+        '--size',
+        "{.volume_size}",
+        '--yes',
+      ]
+    )
+  }
+
+  /// The app's images, newest release first.
+  private fn images(setup: Setup): list {
+    $listed = $this->flyctl_output($setup, ['releases', '--image', '--json'])
+    if $listed == '' => return []
+    return $listed
+      ->convert(from: json)
+      ->map(fn(r) => $r.ImageRef ?? '')
+      ->reject(fn(ref) => $ref == '')
+  }
+
+  /// The image live now, or '' before the first deploy.
+  private fn live_image(setup: Setup): string => $this
+    ->images($setup)
+    ->first() ?? ''
+
+  /// Rolls an image already built out again.
+  private fn deploy_image(setup: Setup, image: string): int => $this->flyctl(
+    $setup,
+    [
+      'deploy',
+      '--config',
+      $this->config_path($setup),
+      '--image',
+      $image,
+      '--strategy',
+      .strategy,
+      '--wait-timeout',
+      "{.wait.seconds}s",
+    ]
+  )
+
+  /// The image's label: the commit being deployed, else the time.
+  private fn tag(setup: Setup): string {
+    $commit = @env('GITHUB_SHA', '')
+    if $commit == '' {
+      $git = @run(
+        'git',
+        args: ['rev-parse', 'HEAD'],
+        folder: $setup.root,
+        capture,
+        allow_failure,
+      )
+      $commit = $git.code == 0 ? $git.output->trim() : ''
+    }
+    if $commit != '' => return $commit->slice(0, 12)
+    return @now()->format('yyyyMMdd-HHmmss')
+  }
+
+  /// Runs flyctl for the app and returns its exit code. The token goes in its
+  /// environment, never its command line.
+  private fn flyctl(
+    setup: Setup,
+    args: list,
+    input: string? = null,
+    quiet: bool = false
+  ): int {
+    $more = $args->contains('--app') or $args->first() == 'apps'
+      ? []
+      : ['--app', $this->app_name($setup)]
+    $result = @run(
+      'flyctl',
+      args: $args + $more,
+      input: $input,
+      variables: $this->token_variables(),
+      folder: $setup.root,
+      capture: $quiet,
+      allow_failure,
+    )
+    return $result.code
+  }
+
+  /// What flyctl prints for the app, or '' when it fails.
+  private fn flyctl_output(setup: Setup, args: list): string {
+    $result = @run(
+      'flyctl',
+      args: $args + ['--app', $this->app_name($setup)],
+      variables: $this->token_variables(),
+      folder: $setup.root,
+      capture,
+      allow_failure,
+    )
+    return $result.code == 0 ? $result.output->trim() : ''
+  }
+
+  /// FLY_API_TOKEN, when the provider has a token of its own.
+  private fn token_variables(): map => .token != null
+    ? { FLY_API_TOKEN: .token }
+    : {}
+}

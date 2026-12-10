@@ -1,0 +1,90 @@
+import KScript.Run
+import "../../providers/kubernetes/kubernetes.kscript"
+import "../../providers/docker/docker.kscript"
+
+/// A site deployed to a cluster, as an environment's build would leave it.
+fn live(image: string? = 'ghcr.io/shop/web'): Setup {
+  $setup = Setup(name: 'production', root: '/work/shop')
+  $setup->run(
+    in: Docker(image: $image, read_only, memory: '256m'),
+    as: site,
+    port: 8080
+  )
+  $setup->check(path: '/up')
+  return $setup
+}
+
+describe(name: 'Kubernetes') {
+  test(name: 'its plan says what kscript deploy does, step by step') {
+    $cluster = Kubernetes(namespace: 'shop', host: 'shop.example.com')
+    expect($cluster->plan(@live()), equals: [
+      'build ghcr.io/shop/web, tagged with the commit, and push it',
+      'write the manifests into .kscript/kubernetes and apply them to shop',
+      'roll out shop to 2 pods',
+      'send shop.example.com to shop through an Ingress',
+      'wait up to 120 s until they are ready, else undo the rollout',
+      'keep 3 rollouts for kscript deploy --rollback',
+    ])
+  }
+
+  test(name: 'the project runs as a Deployment with its check and limits') {
+    $cluster = Kubernetes(host: 'shop.example.com', tls_secret: 'shop-tls')
+    $items = $cluster->manifests(@live(), 'ghcr.io/shop/web:abc').items
+    expect($items->map(fn(item) => $item.kind), equals: [
+      'Deployment',
+      'Service',
+      'Ingress',
+    ])
+    $app = $items[0].spec.template.spec.containers[0]
+    expect($app.image, equals: 'ghcr.io/shop/web:abc')
+    expect($app.readinessProbe.httpGet, equals: { path: '/up', port: 8080 })
+    expect($app.resources.limits.memory, equals: '256Mi')
+    expect($app.securityContext.readOnlyRootFilesystem, equals: true)
+    expect($app.env[0], equals: { name: 'KSCRIPT_ENV', value: 'production' })
+    expect($items[1].spec.ports[0].targetPort, equals: 8080)
+    expect($items[2].spec.tls[0].secretName, equals: 'shop-tls')
+  }
+
+  test(name: 'a service beside the project gets its own pod, Service and data') {
+    $setup = @live()->service(
+      name: 'postgres',
+      image: 'postgres:17',
+      ports: [5432],
+      data: '/var/lib/postgresql/data',
+      ready: 'pg_isready',
+    )
+    $items = Kubernetes()->manifests($setup, 'ghcr.io/shop/web:abc').items
+    expect($items->map(fn(item) => "{$item.kind} {$item.metadata.name}"), equals: [
+      'Deployment shop',
+      'Service shop',
+      'PersistentVolumeClaim postgres-data',
+      'Deployment postgres',
+      'Service postgres',
+    ])
+  }
+
+  test(name: 'the cluster pulls the image with the registry login') {
+    $cluster = Kubernetes(registry: { user: 'ada', token: 'secret' })
+    $items = $cluster->manifests(@live(), 'ghcr.io/shop/web:abc').items
+    $login = $items->find(fn(item) => $item.kind == 'Secret')
+    expect($login.metadata.name, equals: 'shop-registry')
+    expect(
+      $login.stringData['.dockerconfigjson']->convert(from: json).auths,
+      equals: { 'ghcr.io': { username: 'ada', password: 'secret' } }
+    )
+    expect(
+      $items[0].spec.template.spec.imagePullSecrets,
+      equals: [{ name: 'shop-registry' }]
+    )
+  }
+
+  test(name: 'it deploys only a Docker image, with no project files mounted') {
+    expect(Kubernetes()->deploy(@live(image: null)), equals: 2)
+    $setup = @live()->service(
+      name: 'nginx',
+      image: 'nginx:1',
+      files: { '/etc/nginx/conf.d/default.conf': 'nginx.conf' },
+    )
+    expect(Kubernetes()->deploy($setup), equals: 2)
+  }
+}

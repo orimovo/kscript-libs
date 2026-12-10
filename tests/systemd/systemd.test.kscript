@@ -1,0 +1,77 @@
+import KScript.Run
+import "../../providers/systemd/systemd.kscript"
+import "../../providers/docker/docker.kscript"
+
+/// A site deployed to a machine as a service, as an environment's build would
+/// leave it.
+fn live(): Setup {
+  $setup = Setup(name: 'production', root: '/work/shop')
+  $setup->run(in: Host, as: site, port: 8080, restart: always)
+  $setup->check(path: '/up')
+  return $setup
+}
+
+describe(name: 'Systemd') {
+  test(name: 'its plan says what kscript deploy does, step by step') {
+    $machine = Systemd(
+      host: 'example.com',
+      folder: '/srv/shop',
+      kscript: '0.70.0'
+    )
+    $setup = @live()->service(name: 'redis', package: 'redis-server')
+    expect($machine->plan($setup), equals: [
+      'copy the project to ubuntu@example.com:/srv/shop/releases/<commit>',
+      "install kscript 0.70.0 there if it isn't",
+      "install the packages redis-server if they aren't",
+      'write the shop service, running as kscript, and switch to the new release',
+      'wait up to 60 s until GET /up answers, else put the last release back',
+      'keep 3 releases for kscript deploy --rollback',
+    ])
+  }
+
+  test(name: 'its unit runs kscript serve as its own user, kept to its folder') {
+    $machine = Systemd(host: 'example.com', folder: '/srv/shop', memory: '256M')
+    $unit = $machine->unit_file(@live(), '/srv/shop/kscript/0.70.0/bin/kscript')
+    expect($unit->contains('User=kscript'), equals: true)
+    expect(
+      $unit->contains('ExecStart=/srv/shop/kscript/0.70.0/bin/kscript serve --host 127.0.0.1 --port 8080 --no-reload'),
+      equals: true
+    )
+    expect($unit->contains('Restart=always'), equals: true)
+    expect($unit->contains('ReadWritePaths=/srv/shop/data'), equals: true)
+    expect($unit->contains('ProtectHome=yes'), equals: true)
+    expect($unit->contains('MemoryMax=256M'), equals: true)
+  }
+
+  test(name: 'its environment file keeps quotes and backslashes in values') {
+    $setup = @live()->env(set: { GREETING: 'say "hi" \\ bye' })
+    $lines = Systemd(folder: '/srv/shop')->environment_file($setup)
+    expect($lines[0], equals: 'KSCRIPT_ENV="production"')
+    expect($lines->last(), equals: 'GREETING="say \\"hi\\" \\\\ bye"')
+  }
+
+  test(name: 'it deploys a project that runs on the machine, to a host and a full folder path') {
+    $in_docker = Setup(name: 'production', root: '/work/shop')
+    $in_docker->run(in: Docker(), as: site)
+    expect(
+      Systemd(host: 'example.com', folder: '/srv/shop')->deploy($in_docker),
+      equals: 2
+    )
+    $no_package = @live()->service(name: 'search', image: 'meilisearch:v1')
+    expect(
+      Systemd(host: 'example.com', folder: '/srv/shop')->deploy($no_package),
+      equals: 2
+    )
+    expect(Systemd(folder: '/srv/shop')->deploy(@live()), equals: 2)
+    expect(
+      Systemd(host: 'example.com', folder: 'shop')->deploy(@live()),
+      equals: 2
+    )
+  }
+
+  test(name: 'an upload goes below the deploy folder, outside its own folders') {
+    $machine = Systemd(host: 'example.com', folder: '/srv/shop')
+    expect($machine->upload(@live(), '/tmp/dist', '../etc'), equals: 2)
+    expect($machine->upload(@live(), '/tmp/dist', 'releases/x'), equals: 2)
+  }
+}

@@ -1,0 +1,524 @@
+import KScript.Run
+import KScript.IO
+import KScript.Math
+
+/// Deploys to a Kubernetes cluster: ->deploy(to: Kubernetes(namespace: 'shop',
+/// host: 'shop.example.com')). kscript deploy builds the project's image
+/// (Docker's image:), pushes it, applies a Deployment, Service and Ingress
+/// made from the setup, with one for each service the providers describe,
+/// and waits for the rollout and ->check(). If the new pods don't become
+/// ready, the rollout is undone.
+type Kubernetes extends Provider {
+  /// The cluster's kubeconfig, as text (a CI secret). Without one, kubectl
+  /// uses KUBECONFIG or ~/.kube/config.
+  kubeconfig?: string
+
+  /// The kubeconfig context to use: its current one by default.
+  context?: string
+
+  /// The namespace the environment goes in, made if it isn't there.
+  namespace: string = 'default'
+
+  /// The name of the project's Deployment and Service: the environment's
+  /// service name, else the project folder's name.
+  name?: string
+
+  /// How many pods run the project.
+  replicas: int = 2
+
+  /// The host name an Ingress sends to the project, such as shop.example.com.
+  /// Without one there is no Ingress.
+  host?: string
+
+  /// The Ingress class, such as 'nginx' or 'traefik': the cluster's default
+  /// one without it.
+  ingress_class?: string
+
+  /// The TLS secret holding the host's certificate, such as one cert-manager
+  /// keeps.
+  tls_secret?: string
+
+  /// The registry login for the image: { user, token }. This machine signs in
+  /// with it to push, and the cluster to pull.
+  registry?: map
+
+  /// Variables made once in the cluster, random, and kept there in a Secret:
+  /// ['APP_KEY'].
+  secrets: list = []
+
+  /// Each pod's memory limit, such as '256Mi'.
+  memory?: string
+
+  /// Each pod's CPU limit, such as '500m'.
+  cpu?: string
+
+  /// How many earlier rollouts the cluster keeps for kscript deploy
+  /// --rollback.
+  keep: int = 3
+
+  /// How long the rollout may take.
+  wait: duration = 120s
+
+  /// Kubernetes adds nothing to the setup.
+  fn provide(setup: Setup) {
+  }
+
+  /// What kscript deploy does, step by step, for kscript deploy --plan.
+  fn plan(setup: Setup): list {
+    $docker: Docker = $setup.runs_in ?? Docker()
+    $app = $this->app_name($setup)
+    $steps = [
+      "build {$docker.image ?? 'the image'}, tagged with the commit, and push it",
+      "write the manifests into .kscript/kubernetes and apply them to {.namespace}",
+      "roll out {$app} to {.replicas} pods",
+      "wait up to {.wait.seconds} s until they are ready, else undo the rollout",
+      "keep {.keep} rollouts for kscript deploy --rollback",
+    ]
+    if .host != null {
+      $steps = $steps->insert(
+        index: 3,
+        item: "send {.host} to {$app} through an Ingress"
+      )
+    }
+    return $steps
+  }
+
+  /// Builds and pushes the image, applies the manifests and waits for the
+  /// rollout. Returns 0 once the new pods are ready.
+  fn deploy(setup: Setup): int {
+    $docker: Docker = $setup.runs_in
+    if $docker == null or $docker.image == null {
+      echo "Kubernetes deploys a Docker image: write ->run(in: Docker(image: \
+        'ghcr.io/you/{@file($setup.root).name}')) in the environment."
+      return 2
+    }
+    if not $this->fits($setup, $docker) => return 2
+    $image = "{$docker.image}:{$this->tag($setup)}"
+    $this->login_here($docker.image)
+    echo "Building {$image}"
+    if $docker->build_image($setup, $image) != 0 => return 1
+    if @run('docker', args: ['push', $image], allow_failure).code != 0 {
+      return 1
+    }
+    if $this->make_namespace() != 0 => return 1
+    if $this->make_secrets($setup) != 0 => return 1
+    $file = @join_path($setup.root, '.kscript', 'kubernetes', 'manifests.json')
+    @write($file, $this->manifests($setup, $image))
+    if $this->kubectl(['apply', '--filename', $file]) != 0 => return 1
+    $deployment = "deployment/{$this->app_name($setup)}"
+    $rolled = $this->kubectl([
+      'rollout',
+      'status',
+      $deployment,
+      "--timeout={.wait.seconds}s",
+    ])
+    if $rolled == 0 => return 0
+    echo "The new pods didn't become ready in time: undoing the rollout."
+    $this->kubectl(['rollout', 'undo', $deployment])
+    return 1
+  }
+
+  /// Goes back to the rollout before the live one.
+  fn rollback(setup: Setup): int {
+    $deployment = "deployment/{$this->app_name($setup)}"
+    if $this->kubectl(['rollout', 'undo', $deployment]) != 0 => return 1
+    return $this->kubectl([
+      'rollout',
+      'status',
+      $deployment,
+      "--timeout={.wait.seconds}s",
+    ])
+  }
+
+  /// The manifests kscript deploy applies, as one List: the project's
+  /// Deployment and Service, its Ingress, the registry login, and a
+  /// Deployment and Service (with a volume claim for its data) for each
+  /// service the providers describe.
+  fn manifests(setup: Setup, image: string): map {
+    $items = [
+      $this->app_deployment($setup, $image),
+      $this->service_for(
+        $this->app_name($setup),
+        [{ port: 80, target: $setup.port ?? 8080 }]
+      ),
+    ]
+    if .host != null => $items = $items + [$this->ingress($setup)]
+    if .registry != null => $items = $items + [$this->pull_secret(
+      $setup,
+      $image
+    )]
+    for service in $setup.services {
+      if $service.image == null => continue
+      if ($service.data ?? null) != null {
+        $items = $items + [$this->claim($service.name)]
+      }
+      $items = $items + [
+        $this->service_deployment($service),
+        $this->service_for(
+          $service.name,
+          $service.ports->map(fn(port) => { port: $port, target: $port })
+        ),
+      ]
+    }
+    return { apiVersion: 'v1', kind: 'List', items: $items }
+  }
+
+  /// True when the setup can go to a cluster: no project files mounted into
+  /// the containers, which a cluster has no folder for.
+  private fn fits(setup: Setup, docker: Docker): bool {
+    $mounted = $setup.services->filter(
+      fn(s) => $s.image != null and ($s.files ?? {})->count() > 0
+    )
+    if $docker.files->count() == 0 and $mounted->is_empty() => return true
+    echo "Kubernetes mounts no project files into the containers: put them in \
+      the image, or deploy with Server."
+    return false
+  }
+
+  /// The project's Deployment: its image, port, variables, secrets, check and
+  /// limits.
+  private fn app_deployment(setup: Setup, image: string): map {
+    $docker: Docker = $setup.runs_in ?? Docker()
+    $app = $this->app_name($setup)
+    $port = $setup.port ?? 8080
+    $container = {
+      name: 'app',
+      image: $image,
+      ports: [{ containerPort: $port }],
+      env: $this->env_list({
+        KSCRIPT_ENV: $setup.name,
+        KSCRIPT_ENVIRONMENT_INSIDE: '1',
+        KSCRIPT_ENVIRONMENT_CONFIG: $setup.settings->convert(to: json),
+      } + $setup.variables),
+      envFrom: [{ secretRef: { name: "{$app}-secrets", optional: true } }],
+      volumeMounts: [{ name: 'kscript-data', mountPath: '/var/lib/kscript' }],
+    }
+    $volumes = [{ name: 'kscript-data', emptyDir: {} }]
+    if $setup.health != null {
+      $probe = {
+        httpGet: { path: $setup.health.path, port: $port },
+        periodSeconds: $setup.health.every.seconds,
+        timeoutSeconds: $setup.health.timeout.seconds,
+        failureThreshold: $setup.health.tries,
+      }
+      $container.readinessProbe = $probe
+      $container.livenessProbe = $probe + { initialDelaySeconds: 10 }
+    }
+    $limits = $this->limits(.memory ?? $docker.memory, .cpu)
+    if $limits->count() > 0 => $container.resources = { limits: $limits }
+    if $docker.read_only {
+      $container.securityContext = {
+        readOnlyRootFilesystem: true,
+        allowPrivilegeEscalation: false,
+        capabilities: { drop: ['ALL'] },
+      }
+      $container.volumeMounts = $container.volumeMounts + [
+        { name: 'tmp', mountPath: '/tmp' },
+      ]
+      $volumes = $volumes + [{ name: 'tmp', emptyDir: {} }]
+    }
+    $pod = { containers: [$container], volumes: $volumes }
+    if .registry != null => $pod.imagePullSecrets = [{ name: "{$app}-registry" }]
+    return {
+      apiVersion: 'apps/v1',
+      kind: 'Deployment',
+      metadata: { name: $app, labels: $this->labels($app) },
+      spec: {
+        replicas: .replicas,
+        revisionHistoryLimit: .keep,
+        selector: { matchLabels: $this->labels($app) },
+        strategy: {
+          type: 'RollingUpdate',
+          rollingUpdate: { maxUnavailable: 0, maxSurge: 1 },
+        },
+        template: {
+          metadata: { labels: $this->labels($app) },
+          spec: $pod,
+        },
+      },
+    }
+  }
+
+  /// A service a provider describes, such as mysql: one pod, its data on a
+  /// volume claim, ready once its ready command succeeds.
+  private fn service_deployment(service: map): map {
+    $container = {
+      name: $service.name,
+      image: $service.image,
+      ports: $service.ports->map(fn(port) => { containerPort: $port }),
+      env: $this->env_list($service.variables),
+    }
+    if $service.command != null {
+      $container.args = $service.command->split(' ')
+    }
+    if $service.ready {
+      $container.readinessProbe = {
+        exec: { command: ['sh', '-c', $service.ready] },
+        periodSeconds: 5,
+        failureThreshold: 10,
+      }
+    }
+    $limits = $this->limits($service.memory ?? null, null)
+    if $limits->count() > 0 => $container.resources = { limits: $limits }
+    $volumes = []
+    if ($service.data ?? null) != null {
+      $container.volumeMounts = [{ name: 'data', mountPath: $service.data }]
+      $volumes = [{
+        name: 'data',
+        persistentVolumeClaim: { claimName: "{$service.name}-data" },
+      }]
+    }
+    return {
+      apiVersion: 'apps/v1',
+      kind: 'Deployment',
+      metadata: { name: $service.name, labels: $this->labels($service.name) },
+      spec: {
+        replicas: 1,
+        selector: { matchLabels: $this->labels($service.name) },
+        strategy: { type: 'Recreate' },
+        template: {
+          metadata: { labels: $this->labels($service.name) },
+          spec: { containers: [$container], volumes: $volumes },
+        },
+      },
+    }
+  }
+
+  /// A Service that reaches the pods of one Deployment by its name, inside
+  /// the cluster.
+  private fn service_for(name: string, ports: list): map => {
+    apiVersion: 'v1',
+    kind: 'Service',
+    metadata: { name: $name, labels: $this->labels($name) },
+    spec: {
+      selector: $this->labels($name),
+      ports: $ports->map(fn(p) => {
+        name: "port-{$p.port}",
+        port: $p.port,
+        targetPort: $p.target,
+      }),
+    },
+  }
+
+  /// The Ingress that sends the host to the project's Service.
+  private fn ingress(setup: Setup): map {
+    $app = $this->app_name($setup)
+    $spec = {
+      rules: [{
+        host: .host,
+        http: {
+          paths: [{
+            path: '/',
+            pathType: 'Prefix',
+            backend: { service: { name: $app, port: { number: 80 } } },
+          }],
+        },
+      }],
+    }
+    if .ingress_class != null => $spec.ingressClassName = .ingress_class
+    if .tls_secret != null {
+      $spec.tls = [{ hosts: [.host], secretName: .tls_secret }]
+    }
+    return {
+      apiVersion: 'networking.k8s.io/v1',
+      kind: 'Ingress',
+      metadata: { name: $app, labels: $this->labels($app) },
+      spec: $spec,
+    }
+  }
+
+  /// The registry login the cluster pulls the image with.
+  private fn pull_secret(setup: Setup, image: string): map {
+    $login = {
+      auths: {
+        [$this->registry_host($image)]: {
+          username: .registry.user,
+          password: .registry.token,
+        },
+      },
+    }
+    return {
+      apiVersion: 'v1',
+      kind: 'Secret',
+      type: 'kubernetes.io/dockerconfigjson',
+      metadata: { name: "{$this->app_name($setup)}-registry" },
+      stringData: { '.dockerconfigjson': $login->convert(to: json) },
+    }
+  }
+
+  /// A volume claim for a service's data, which outlives its pods.
+  private fn claim(service: string): map => {
+    apiVersion: 'v1',
+    kind: 'PersistentVolumeClaim',
+    metadata: { name: "{$service}-data", labels: $this->labels($service) },
+    spec: {
+      accessModes: ['ReadWriteOnce'],
+      resources: { requests: { storage: '1Gi' } },
+    },
+  }
+
+  /// The labels a Deployment's pods carry and its Service selects by.
+  private fn labels(name: string): map => {
+    'app.kubernetes.io/name': $name,
+    'app.kubernetes.io/managed-by': 'kscript',
+  }
+
+  /// Variables as a container's env list.
+  private fn env_list(variables: map): list {
+    $list = []
+    for name, value in $variables {
+      $list = $list + [{ name: $name, value: "{$value}" }]
+    }
+    return $list
+  }
+
+  /// A container's limits: memory (Docker's '256m' is '256Mi') and CPU.
+  private fn limits(memory: string?, cpu: string?): map {
+    $limits = {}
+    if $memory != null {
+      $docker_style = $memory->matches(/^\d+[kmg]$/i)
+      $limits.memory = $docker_style ? $memory->upper() + 'i' : $memory
+    }
+    if $cpu != null => $limits.cpu = $cpu
+    return $limits
+  }
+
+  /// The project's Deployment and Service name.
+  private fn app_name(setup: Setup): string {
+    $raw = .name ?? $setup.service_name ?? @file($setup.root).name
+    return $raw->lower()->replace(/[^a-z0-9-]+/, '-')->trim('-')
+  }
+
+  /// Makes the namespace if it isn't there.
+  private fn make_namespace(): int {
+    if $this->kubectl(['get', 'namespace', .namespace], quiet) == 0 => return 0
+    return $this->kubectl(['create', 'namespace', .namespace])
+  }
+
+  /// Sets each secret that isn't set yet to a random value. The values go in
+  /// a patch file, never kubectl's command line.
+  private fn make_secrets(setup: Setup): int {
+    if .secrets->is_empty() => return 0
+    $secret = "{$this->app_name($setup)}-secrets"
+    if $this->kubectl(['get', 'secret', $secret], quiet) != 0 {
+      if $this->kubectl(['create', 'secret', 'generic', $secret]) != 0 => return 1
+    }
+    $missing = {}
+    for name in .secrets {
+      $held = $this->kubectl_output([
+        'get',
+        'secret',
+        $secret,
+        "--output=jsonpath={{.data.{$name}}}",
+      ])
+      if $held == '' => $missing[$name] = @random_bytes(36, format: base64url)
+    }
+    if $missing->count() == 0 => return 0
+    $patch = @join_path($this->scratch(), 'secrets.json')
+    @write($patch, { stringData: $missing })
+    @run('chmod', args: ['600', $patch])
+    $code = $this->kubectl([
+      'patch',
+      'secret',
+      $secret,
+      '--type',
+      'merge',
+      '--patch-file',
+      $patch,
+    ])
+    @delete($patch)
+    return $code
+  }
+
+  /// The image's tag: the commit being deployed, else the time.
+  private fn tag(setup: Setup): string {
+    $commit = @env('GITHUB_SHA', '')
+    if $commit == '' {
+      $git = @run(
+        'git',
+        args: ['rev-parse', 'HEAD'],
+        folder: $setup.root,
+        capture,
+        allow_failure,
+      )
+      $commit = $git.code == 0 ? $git.output->trim() : ''
+    }
+    if $commit != '' => return $commit->slice(0, 12)
+    return @now()->format('yyyyMMdd-HHmmss')
+  }
+
+  /// Signs this machine in to the image's registry, for the push.
+  private fn login_here(image: string) {
+    if .registry == null => return
+    @run(
+      'docker',
+      args: [
+        'login',
+        $this->registry_host($image),
+        '--username',
+        .registry.user,
+        '--password-stdin',
+      ],
+      input: .registry.token,
+      capture,
+    )
+  }
+
+  /// The registry an image lives in: ghcr.io for ghcr.io/you/shop, Docker Hub
+  /// for a name without one.
+  private fn registry_host(image: string): string {
+    $first = $image->split('/')->first()
+    return $first->contains('.') or $first->contains(':') ? $first : 'docker.io'
+  }
+
+  /// Runs kubectl in the namespace and returns its exit code.
+  private fn kubectl(args: list, quiet: bool = false): int {
+    $result = @run(
+      'kubectl',
+      args: $this->kubectl_args() + $args,
+      variables: $this->kubeconfig_variables(),
+      capture: $quiet,
+      allow_failure,
+    )
+    return $result.code
+  }
+
+  /// What kubectl prints, or '' when it fails.
+  private fn kubectl_output(args: list): string {
+    $result = @run(
+      'kubectl',
+      args: $this->kubectl_args() + $args,
+      variables: $this->kubeconfig_variables(),
+      capture,
+      allow_failure,
+    )
+    return $result.code == 0 ? $result.output->trim() : ''
+  }
+
+  /// kubectl's own arguments: the namespace, and the context if one is named.
+  private fn kubectl_args(): list {
+    $options = ['--namespace', .namespace]
+    if .context != null => $options = $options + ['--context', .context]
+    return $options
+  }
+
+  /// KUBECONFIG pointed at the provider's own kubeconfig, written into a
+  /// folder of this deploy's own, when it has one.
+  private fn kubeconfig_variables(): map {
+    if .kubeconfig == null => return {}
+    $file = @join_path($this->scratch(), 'kubeconfig')
+    @write($file, [.kubeconfig->trim()], as: lines)
+    @run('chmod', args: ['600', $file])
+    return { KUBECONFIG: $file }
+  }
+
+  /// A folder of this deploy's own, for the kubeconfig and the secrets patch.
+  private fn scratch(): string {
+    $scratch = @join_path(
+      @temp_folder(),
+      "kscript-deploy-kubernetes-{.namespace}"
+    )
+    @create_folder($scratch)
+    return $scratch
+  }
+}
