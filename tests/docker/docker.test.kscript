@@ -31,7 +31,7 @@ describe(name: 'Docker') {
     expect($lines->contains('COPY . .'), same: true)
     expect(
       $lines->last(),
-      equals: 'CMD ["kscript","serve","--host","0.0.0.0","--port","8080"]'
+      equals: 'CMD ["kscript","serve","--host","0.0.0.0","--port","8080","--migrate"]'
     )
   }
 
@@ -213,5 +213,64 @@ describe(name: 'Docker') {
       same: true
     )
     expect($lines->contains('RUN kscript version jit'), same: false)
+  }
+
+  test(name: 'a site applies pending migrations before it serves') {
+    $site = @shop()
+    $site->run(reload: false)
+    expect(
+      Docker()->dockerfile($site)->last(),
+      equals: 'CMD ["kscript","serve","--host","0.0.0.0","--port","8080","--migrate","--no-reload"]'
+    )
+    // A script or service runs its entry as it is.
+    expect(
+      Docker()
+        ->dockerfile(@shop(runs_as: script))
+        ->last()
+        ->contains('--migrate'),
+      same: false
+    )
+  }
+
+  test(name: 'before steps run in the container, in turn, ahead of the project') {
+    $setup = @shop()
+    $setup->steps(before: [
+      'kscript db migrate --force',
+      'kscript tools/warm.kscript'
+    ])
+    $command = Docker()->dockerfile($setup)->last()
+    expect(
+      $command,
+      equals: 'CMD ["sh","-c","(kscript db migrate --force) && (kscript tools/warm.kscript) && exec kscript serve --host 0.0.0.0 --port 8080 --migrate"]'
+    )
+
+    // The image a server runs starts the same way, so a deploy runs them too.
+    $one_off = @shop(runs_as: script)
+    $one_off->run(entry: 'tools/report.kscript', args: ['two words', "it's"])
+    $one_off->steps(before: ['echo hi'])
+    $cmd = Docker()->dockerfile($one_off)->last()
+    $command = $cmd->strip(prefix: 'CMD ')->convert(from: json)
+    // Words the shell would split or read are quoted, a quote in them too.
+    $q = @char_of(39)
+    $its = $q + 'it' + $q + '"' + $q + '"' + $q + 's' + $q
+    expect($command, equals: [
+      'sh',
+      '-c',
+      "(echo hi) && exec kscript run tools/report.kscript 'two words' " + $its,
+    ])
+  }
+
+  test(name: 'steps Docker cannot run in the container are refused, not left out') {
+    $function = @shop()
+    $function->steps(before: [fn() => 1])
+    expect_error(type: Validation, contains: 'not a function') {
+      Docker()->dockerfile($function)
+    }
+
+    $after = @shop()
+    $after->steps(after: ['kscript tools/tidy.kscript'])
+    expect_error(type: Validation, contains: 'steps(after:)') {
+      Docker()->dockerfile($after)
+    }
   }
 }

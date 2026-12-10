@@ -46,6 +46,18 @@ environment local(default) {
 - A `kscript_data` volume for KScript's storage (and the runtime it unpacks), so data outlives a rebuilt container and a read-only container still works.
 - `->run(name:)` as its container's name, so a front such as nginx reaches it by that name.
 
+## Migrations and steps
+
+A site starts with `kscript serve --migrate`, so pending database migrations are applied before it serves, here and on a server, as with `kscript serve --docker`. A project with no migrations starts as before. If a migration fails, the container stops and a deploy's health check brings back the image that ran before.
+
+`->steps(before:)` runs in the container each time it starts, before the project: each step in turn, by the shell, stopping at the first that fails. A one-off script (`kscript run tools/report.kscript`) runs without them.
+
+```kscript
+    ->steps(before: ['kscript tools/warm-cache.kscript'])
+```
+
+Docker refuses a step it can't run there rather than leaving it out: a `before` step that is a function (it would run outside the container), and any `after` step (nothing runs once a container stops).
+
 ## Deploying
 
 A deploy provider such as `server` builds the image with `build_image(setup, tag)` and runs it from `compose_file(setup, image:)`: the same file, with the built image in place of the build, the paths in the deploy folder, a restart policy, nothing published on the server's own ports, and `.secret` read for the variables the server keeps.
