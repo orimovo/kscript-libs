@@ -46,6 +46,8 @@ kscript provider add docker
 | [`fly`](providers/fly/README.md) | Deploys the project to Fly.io, building its image on Fly's builders: `kscript deploy` |
 | [`kubernetes`](providers/kubernetes/README.md) | Deploys the project to a Kubernetes cluster, with a Deployment, Service and Ingress made from the environment: `kscript deploy` |
 | [`lets-encrypt`](providers/lets-encrypt/README.md) | Gets the site's HTTPS certificate from Let's Encrypt while it runs, and renews it, with no restart |
+| [`mailpit`](providers/mailpit/README.md) | Mailpit beside the project, catching every email it sends in an inbox at localhost:8025 |
+| [`mariadb`](providers/mariadb/README.md) | MariaDB beside the project, with the main database connection pointed at it |
 | [`mysql`](providers/mysql/README.md) | MySQL beside the project, with the main database connection pointed at it |
 | [`nginx`](providers/nginx/README.md) | nginx in front of the project, serving folders of files itself and passing the rest to the project |
 | [`postgres`](providers/postgres/README.md) | PostgreSQL beside the project, with the main database connection pointed at it |

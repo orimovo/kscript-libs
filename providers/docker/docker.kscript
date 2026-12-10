@@ -401,15 +401,65 @@ type Docker extends Provider {
     ]
   }
 
-  /// What the container runs: kscript serve for a site, else kscript with the
-  /// entry script and its arguments.
+  /// What the container runs: the environment's before steps, then kscript
+  /// serve for a site (applying pending migrations first, as kscript serve
+  /// --docker does), else kscript with the entry script and its arguments.
+  /// With before steps, a shell runs each in turn and stops at the first that
+  /// fails, then becomes the project's process.
   private fn command(setup: Setup): list {
+    $start = $this->start_command($setup)
+    $before = $this->before_steps($setup)
+    if $before->count() == 0 => return $start
+    $exec = 'exec ' + $start->map(fn(arg) => $this->shell_word($arg))->join(' ')
+    $lines = $before->map(fn(step) => "({$step})") + [$exec]
+    return ['sh', '-c', $lines->join(' && ')]
+  }
+
+  /// The project's own command, without the steps before it.
+  private fn start_command(setup: Setup): list {
     if $setup.runs_as == 'site' {
       $port = "{$setup.port ?? 8080}"
       $reload = $setup.reload ? [] : ['--no-reload']
-      return ['kscript', 'serve', '--host', '0.0.0.0', '--port', $port] + $reload
+      return [
+        'kscript',
+        'serve',
+        '--host',
+        '0.0.0.0',
+        '--port',
+        $port,
+        '--migrate',
+      ] + $reload
     }
     return ['kscript', 'run', $setup.entry ?? '.'] + $setup.args
+  }
+
+  /// The before steps, as the shell lines the container runs. A step that is a
+  /// function runs in the kscript that builds the environment, not in the
+  /// container, and nothing runs after a container stops, so those are refused
+  /// rather than left out.
+  private fn before_steps(setup: Setup): list {
+    if $setup.after->count() > 0 {
+      throw Validation "Docker can't run ->steps(after:): nothing runs once \
+        the container stops. Run the command at the end of the project's own \
+        script, or take the after steps out."
+    }
+    for step in $setup.before {
+      if not $step->is_a(string) {
+        throw Validation "Docker runs ->steps(before:) inside the container, \
+          so each must be a command written as text, such as 'kscript db \
+          migrate --force', not a function."
+      }
+    }
+    return $setup.before
+  }
+
+  /// A word as the shell reads it: as it is when it has nothing the shell
+  /// treats specially, else in single quotes.
+  private fn shell_word(word: string): string {
+    if $word->matches(/^[A-Za-z0-9_.\/:=@%+,-]+$/) => return $word
+    $quote = @char_of(39)
+    $escaped = $quote + '"' + $quote + '"' + $quote
+    return $quote + $word->replace($quote, $escaped) + $quote
   }
 
   /// The .env files the container reads, each only if it is there: the
