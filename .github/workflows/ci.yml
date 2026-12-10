@@ -42,12 +42,13 @@ jobs:
 
       # This revision has run environments (KScript.Run), a type's flag set by its name (Docker(mount)), ->service(data:, ready:)
       # kscript test --parallel, a Setup a test makes filled in by its providers, the key type (@key, ->sign) and
-      # an @api response's .body, which the Let's Encrypt provider uses.
+      # an @api response's .body, which the Let's Encrypt provider uses, and ->service(public), which Caddy and
+      # Nginx(public) use (orimovo/kscript#942).
       - name: Check out a compatible KScript runtime
         uses: actions/checkout@v5
         with:
           repository: ${{ github.repository_owner }}/kscript
-          ref: 2cb5dbfc8501e2f94b3aa979af3f896fb7d5e30e
+          ref: bb6fc445ce553e531f78eb03a4f49bfb18b9d101
           path: runtime
       - uses: actions/setup-dotnet@v5
         with:

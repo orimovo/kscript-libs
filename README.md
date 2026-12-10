@@ -42,16 +42,19 @@ kscript provider add docker
 
 | Provider | What it does |
 | --- | --- |
+| [`caddy`](providers/caddy/README.md) | Caddy in front of the project on ports 80 and 443, with HTTPS certificates it gets and renews itself |
 | [`docker`](providers/docker/README.md) | Runs the project in Docker with the services the other providers describe, from a Dockerfile and compose.yaml it writes each time it starts |
 | [`fly`](providers/fly/README.md) | Deploys the project to Fly.io, building its image on Fly's builders: `kscript deploy` |
 | [`kubernetes`](providers/kubernetes/README.md) | Deploys the project to a Kubernetes cluster, with a Deployment, Service and Ingress made from the environment: `kscript deploy` |
 | [`lets-encrypt`](providers/lets-encrypt/README.md) | Gets the site's HTTPS certificate from Let's Encrypt while it runs, and renews it, with no restart |
 | [`mailpit`](providers/mailpit/README.md) | Mailpit beside the project, catching every email it sends in an inbox at localhost:8025 |
 | [`mariadb`](providers/mariadb/README.md) | MariaDB beside the project, with the main database connection pointed at it |
+| [`meilisearch`](providers/meilisearch/README.md) | Meilisearch beside the project, with searchable models and `@search()` indexes kept in it |
 | [`mysql`](providers/mysql/README.md) | MySQL beside the project, with the main database connection pointed at it |
 | [`nginx`](providers/nginx/README.md) | nginx in front of the project, serving folders of files itself and passing the rest to the project |
 | [`postgres`](providers/postgres/README.md) | PostgreSQL beside the project, with the main database connection pointed at it |
 | [`redis`](providers/redis/README.md) | Redis beside the project, with the cache, the queue and the sessions moved to it |
+| [`rustfs`](providers/rustfs/README.md) | RustFS (an S3-compatible store that stands in for MinIO) beside the project, with the project's bucket settings pointed at it |
 | [`server`](providers/server/README.md) | Deploys the project to any machine with Docker, over SSH: `kscript deploy` |
 | [`systemd`](providers/systemd/README.md) | Deploys the project to a Linux machine without Docker, over SSH, as a systemd service: `kscript deploy` |
 | [`valkey`](providers/valkey/README.md) | Valkey beside the project, with the cache, the queue and the sessions moved to it |

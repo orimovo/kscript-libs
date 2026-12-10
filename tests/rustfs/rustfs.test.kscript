@@ -1,0 +1,33 @@
+import KScript.Run
+import "../../providers/rustfs/rustfs.kscript"
+import "../../providers/docker/docker.kscript"
+
+describe(name: 'RustFS') {
+  test(name: 'it runs beside the project in Docker, reached by its service name') {
+    $setup = Setup(name: 'local', root: '/work/my-shop')
+    $setup->run(in: Docker(), as: site, port: 8080)
+    RustFS(secret: 'local-only-secret')->provide($setup)
+
+    $rustfs = $setup.services->first()
+    expect($rustfs.image, equals: 'rustfs/rustfs:1.0.7')
+    expect($rustfs.ports, equals: [9000, 9001])
+    expect($rustfs.variables.RUSTFS_SECRET_KEY, equals: 'local-only-secret')
+    expect($rustfs.data, equals: '/data')
+    expect($rustfs.ready, equals: 'curl --fail http://localhost:9000/health')
+
+    $s3 = $setup.settings.storage.s3
+    expect($s3.endpoint, equals: 'http://rustfs:9000')
+    expect($s3.bucket, equals: 'uploads')
+    expect($s3.key, equals: 'kscript')
+    expect($s3.secret, equals: 'local-only-secret')
+  }
+
+  test(name: 'on this machine it is the server running here') {
+    $setup = Setup(name: 'local', root: '/work/shop')
+    $setup->run(in: Host)
+    RustFS(bucket: 'photos', port: 9100)->provide($setup)
+    $s3 = $setup.settings.storage.s3
+    expect($s3.endpoint, equals: 'http://localhost:9100')
+    expect($s3.bucket, equals: 'photos')
+  }
+}
