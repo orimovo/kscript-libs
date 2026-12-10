@@ -1,0 +1,522 @@
+import KScript.Run
+import KScript.IO
+
+/// Deploys to a Linux machine with no Docker, over SSH, as a systemd service:
+/// ->deploy(to: Systemd(host: 'example.com', folder: '/srv/shop')). kscript
+/// deploy copies the project into a new release folder there, installs the
+/// kscript it pins, writes the service's unit, switches to the new release
+/// and waits for ->check(). If the check fails, the release before comes back.
+type Systemd extends Provider {
+  /// The machine's address.
+  host?: string
+
+  /// The user kscript deploy signs in as: one that may use sudo without a
+  /// password, to install the unit and restart the service.
+  user: string = 'ubuntu'
+
+  /// The private key to sign in with, as text (a CI secret). Without one, ssh
+  /// uses this machine's own keys.
+  key?: string
+
+  /// The machine's host key, as ssh-keyscan prints it. Without one, the key is
+  /// trusted the first time, with a warning.
+  known_hosts?: string
+
+  /// The SSH port.
+  port: int = 22
+
+  /// The folder on the machine the environment is deployed into.
+  folder: string
+
+  /// The service's name: the environment's service name, else the project
+  /// folder's name.
+  unit?: string
+
+  /// The system user the service runs as, made if it isn't there. It can
+  /// write only to the deploy folder's data/.
+  run_as: string = 'kscript'
+
+  /// The address a site listens on: the machine itself, for a web front such
+  /// as nginx or Caddy to pass requests to. '0.0.0.0' takes requests from
+  /// anywhere.
+  listen: string = '127.0.0.1'
+
+  /// The kscript release the service runs, such as 0.65.3: the one the project
+  /// pins in kscript.json ("kscript"), else the newest.
+  kscript?: string
+
+  /// Variables made once on the machine, random, and kept there in .secret:
+  /// ['APP_KEY'].
+  secrets: list = []
+
+  /// The most memory the service may use, such as '256M'.
+  memory?: string
+
+  /// How many releases the machine keeps for kscript deploy --rollback.
+  keep: int = 3
+
+  /// Scripts in the project to run after kscript deploy --upload, with the
+  /// live release's kscript, with the deploy folder as the folder they run in.
+  on_upload: list = []
+
+  /// How long the check may take to pass once the service starts.
+  wait: duration = 60s
+
+  /// systemd adds nothing to the setup.
+  fn provide(setup: Setup) {
+  }
+
+  /// What kscript deploy does, step by step, for kscript deploy --plan.
+  fn plan(setup: Setup): list {
+    $check = $setup.health != null ? "GET {$setup.health.path} answers" : 'the \
+      service is running'
+    $where = "{.user}@{.host ?? '(no host)'}:{.folder}"
+    $steps = [
+      "copy the project to {$where}/releases/<commit>",
+      $this->kscript_version($setup) == 'latest'
+        ? 'install the newest kscript there'
+        : "install kscript {$this->kscript_version($setup)} there if it isn't",
+      "install the packages {$this->packages($setup)->join(', ')} if they aren't",
+      "write the {$this->unit_name($setup)} service, running as {.run_as}, and switch to the new release",
+      "wait up to {.wait.seconds} s until {$check}, else put the last release back",
+      "keep {.keep} releases for kscript deploy --rollback",
+    ]
+    if $this->packages($setup)->is_empty() {
+      $steps = $steps->reject(fn(s) => $s->starts_with('install the packages'))
+    }
+    return $steps
+  }
+
+  /// Copies the project into a new release, installs kscript and the unit,
+  /// switches to it and waits for the check. Returns 0 once it is live.
+  fn deploy(setup: Setup): int {
+    if not $this->fits($setup) => return 2
+    if not $this->ready() => return 2
+    $release = $this->tag($setup)
+    echo "Copying the project to {.host}:{.folder}/releases/{$release}"
+    $code = $this->send($setup, $release)
+    if $code != 0 => return $code
+    return $this->switch($setup, $release)
+  }
+
+  /// Switches back to the release before the live one.
+  fn rollback(setup: Setup): int {
+    if not $this->ready() => return 2
+    return $this->switch($setup, '')
+  }
+
+  /// Copies a folder into the deploy folder (to: is a path below it), replacing
+  /// what was there in one step, then runs the on_upload scripts.
+  fn upload(setup: Setup, from: string, to: string): int {
+    if not $this->ready() => return 2
+    $reserved = ['releases', 'kscript', 'data', 'current']
+    $top = $to->split('/')->first()
+    if $to->contains('..') or $to->starts_with('/') or $to == '' or $reserved->contains($top) {
+      echo "--to is a path below {.folder}, such as v/0.65.3, outside \
+        {$reserved->join(', ')}, not {$to}."
+      return 2
+    }
+    $incoming = ".incoming-{$to->replace('/', '-')}"
+    $code = $this->stream($from, $incoming)
+    if $code != 0 => return $code
+    return $this->remote(
+      ```sh
+      find "$INCOMING" -type d -exec chmod 755 {} + && find "$INCOMING" -type f -exec chmod 644 {} +
+      mkdir -p "$(dirname "$TARGET")"
+      rm -rf "$TARGET" && mv "$INCOMING" "$TARGET"
+      echo "Uploaded to $TARGET"
+      for script in $SCRIPTS; do
+        [ -e current ] || { echo "Nothing is deployed yet, so $script can't run." >&2; exit 1; }
+        kscript=$(sed -n 's/^KSCRIPT=//p' current/.kscript/systemd/release)
+        "$kscript" "current/$script"
+      done
+      ```,
+      { INCOMING: $incoming, TARGET: $to, SCRIPTS: .on_upload->join(' ') }
+    )
+  }
+
+  /// The service's unit file, as its lines: what it runs, as whom, with which
+  /// variables, and the limits that keep it to its own folder.
+  fn unit_file(setup: Setup, kscript: string): list {
+    $restart = {
+      no: 'no',
+      on_failure: 'on-failure',
+      always: 'always',
+      unless_stopped: 'always',
+    }[$setup.restart]
+    $lines = [
+      '[Unit]',
+      "Description={$this->unit_name($setup)} (KScript, {$setup.name})",
+      'Wants=network-online.target',
+      'After=network-online.target',
+      '',
+      '[Service]',
+      'Type=simple',
+      "User={.run_as}",
+      "WorkingDirectory={.folder}/current",
+      "EnvironmentFile={.folder}/current/.kscript/systemd/environment",
+      "EnvironmentFile=-{.folder}/.secret",
+      "ExecStart={$this->command($setup, $kscript)->map(fn(part) => $this->quoted_arg($part))->join(' ')}",
+      "Restart={$restart}",
+      'RestartSec=2',
+      'NoNewPrivileges=yes',
+      'PrivateTmp=yes',
+      'ProtectSystem=strict',
+      "ReadWritePaths={.folder}/data",
+    ]
+    // A deploy folder in a home folder would be hidden by ProtectHome.
+    $in_home = .folder->starts_with('/home/') or .folder->starts_with('/root/')
+    if not $in_home => $lines = $lines + ['ProtectHome=yes']
+    if .memory != null => $lines = $lines + ["MemoryMax={.memory}"]
+    return $lines + ['', '[Install]', 'WantedBy=multi-user.target']
+  }
+
+  /// The service's variables, as its environment file's lines: the
+  /// environment's own, the ones that tell kscript which environment it runs
+  /// in, and where it keeps its data.
+  fn environment_file(setup: Setup): list {
+    $data = "{.folder}/data"
+    $variables = {
+      KSCRIPT_ENV: $setup.name,
+      KSCRIPT_ENVIRONMENT_INSIDE: '1',
+      KSCRIPT_ENVIRONMENT_CONFIG: $setup.settings->convert(to: json),
+      HOME: "{$data}/home",
+      KSCRIPT_STORAGE_ROOT: "{$data}/storage",
+      KSCRIPT_PROJECT_DATA_ROOT: "{$data}/project",
+      DOTNET_BUNDLE_EXTRACT_BASE_DIR: "{$data}/unpacked",
+    } + $setup.variables
+    $lines = []
+    for name, value in $variables {
+      $text = "{$value}"->replace('\\', '\\\\')->replace('"', '\\"')
+      $lines = $lines + ["{$name}=\"{$text}\""]
+    }
+    return $lines
+  }
+
+  /// True when the setup can run on the machine itself: not in Docker, and
+  /// each service beside it a package the machine can install.
+  private fn fits(setup: Setup): bool {
+    $runtime = $setup.runs_in
+    $name = $runtime == null
+      ? 'Host'
+      : $runtime->type() == 'type' ? "{$runtime}" : $runtime->type()
+    if $name != 'Host' {
+      echo "Systemd runs the project on the machine itself, not in {$name}: \
+        write ->run(in: Host), or deploy with Server."
+      return false
+    }
+    $unpackaged = $setup.services->filter(fn(s) => $s.package == null)
+    if $unpackaged->count() > 0 {
+      $names = $unpackaged->map(fn(s) => $s.name)->join(', ')
+      echo "Systemd installs services as the machine's own packages, and \
+        {$names} has none: run it somewhere else and put its address in \
+        ->config()."
+      return false
+    }
+    return true
+  }
+
+  /// True when the machine can be reached: a host and a full folder path.
+  private fn ready(): bool {
+    if (.host ?? '') == '' {
+      echo "Systemd needs host: the machine to deploy to, such as a \
+        DEPLOY_HOST variable in CI."
+      return false
+    }
+    if not .folder->starts_with('/') {
+      echo "Systemd's folder is a full path on the machine, such as /srv/shop, \
+        not {.folder}."
+      return false
+    }
+    return true
+  }
+
+  /// The service's name.
+  private fn unit_name(setup: Setup): string {
+    $raw = .unit ?? $setup.service_name ?? @file($setup.root).name
+    return $raw->lower()->replace(/[^a-z0-9_-]+/, '-')
+  }
+
+  /// The packages the services beside the project need, by their Debian names.
+  private fn packages(setup: Setup): list =>
+    $setup.services->map(fn(s) => $s.package)->unique()
+
+  /// What the service runs: kscript serve for a site, else kscript with the
+  /// entry script and its arguments.
+  private fn command(setup: Setup, kscript: string): list {
+    if $setup.runs_as == 'site' {
+      $reload = $setup.reload ? [] : ['--no-reload']
+      return [
+        $kscript,
+        'serve',
+        '--host',
+        .listen,
+        '--port',
+        "{$setup.port ?? 8080}",
+      ] + $reload
+    }
+    return [$kscript, 'run', $setup.entry ?? '.'] + $setup.args
+  }
+
+  /// One part of ExecStart, in double quotes when it holds a space or a quote.
+  private fn quoted_arg(part: string): string {
+    if not $part->matches(/[\s"\\]/) => return $part
+    $inner = $part->replace('\\', '\\\\')->replace('"', '\\"')
+    return "\"{$inner}\""
+  }
+
+  /// The kscript the service runs: .kscript, else the one kscript.json pins,
+  /// else the newest.
+  private fn kscript_version(setup: Setup): string {
+    if .kscript != null => return .kscript
+    $manifest = @join_path($setup.root, 'kscript.json')
+    if @is_file($manifest) {
+      $pinned = @read($manifest).kscript ?? null
+      if $pinned != null => return "{$pinned}"->strip(prefix: 'v')
+    }
+    return 'latest'
+  }
+
+  /// Copies the project into releases/<release> as one compressed stream,
+  /// leaving out what is only this machine's: .git, .kscript, .env files and
+  /// node_modules.
+  private fn send(setup: Setup, release: string): int {
+    $code = $this->remote(
+      ```sh
+      sudo -n install -d -o "$(id -un)" -g "$(id -gn)" -m 755 "$FOLDER" 2>/dev/null || mkdir -p "$FOLDER"
+      mkdir -p "$FOLDER/releases"
+      ```,
+      {},
+      not in_folder
+    )
+    if $code != 0 => return $code
+    $incoming = "releases/.incoming-{$release}"
+    $code = $this->stream($setup.root, $incoming, project)
+    if $code != 0 => return $code
+    $files = @join_path($this->scratch(), 'systemd')
+    @create_folder($files)
+    $version = $this->kscript_version($setup)
+    @write(
+      @join_path($files, 'unit.service'),
+      $this->unit_file($setup, "{.folder}/kscript/{$version}/bin/kscript"),
+      as: lines
+    )
+    @write(
+      @join_path($files, 'environment'),
+      $this->environment_file($setup),
+      as: lines
+    )
+    @write(
+      @join_path($files, 'release'),
+      ["KSCRIPT={.folder}/kscript/{$version}/bin/kscript", "VERSION={$version}"],
+      as: lines
+    )
+    return $this->stream($files, "{$incoming}/.kscript/systemd")
+  }
+
+  /// Copies a folder here into a folder below the deploy folder there (made
+  /// new), as one compressed tar stream over one connection.
+  private fn stream(from: string, to: string, project: bool = false): int {
+    $code = $this->remote(
+      ```sh
+      rm -rf "$TO" && mkdir -p "$TO"
+      ```,
+      { TO: $to }
+    )
+    if $code != 0 => return $code
+    $skip = $project
+      ? '--exclude=./.git --exclude=./.kscript --exclude=./.env \
+        --exclude=./.env.* --exclude=node_modules'
+      : ''
+    $result = @run(
+      'sh',
+      args: [
+        '-c',
+        'set -f; tar -C "$FROM" $SKIP -czf - . | ssh "$@" "tar -xzf - --no-same-owner -C $TO"',
+        'upload',
+      ] + $this->ssh_args(),
+      variables: { FROM: $from, TO: "{.folder}/{$to}", SKIP: $skip },
+      allow_failure,
+    )
+    return $result.code
+  }
+
+  /// Switches the machine to a release (or, given '', back to the one before):
+  /// installs kscript, the packages and the unit, restarts the service, waits
+  /// for the check and goes back to the last release if it fails.
+  private fn switch(setup: Setup, release: string): int {
+    $health = $setup.health != null ? $setup.health.path : ''
+    $address = .listen == '0.0.0.0' ? '127.0.0.1' : .listen
+    return $this->remote(
+      ```sh
+      if [ -n "$RELEASE" ]; then
+        rm -rf "releases/$RELEASE" && mv "releases/.incoming-$RELEASE" "releases/$RELEASE"
+        new=$RELEASE
+      else
+        new=$(sed -n 2p .releases.history 2>/dev/null || true)
+        [ -n "$new" ] && [ -d "releases/$new" ] || { echo "There is no earlier release to go back to." >&2; exit 1; }
+      fi
+      previous=$(sed -n 1p .releases.history 2>/dev/null || true)
+      # The service's own user, which can write only to data/.
+      id -u "$RUN_AS" > /dev/null 2>&1 || sudo -n useradd --system --home-dir "$FOLDER/data/home" --shell /usr/sbin/nologin "$RUN_AS"
+      for dir in data data/home data/storage data/project data/unpacked; do
+        sudo -n install -d -o "$RUN_AS" -g "$RUN_AS" -m 750 "$dir"
+      done
+      # Variables made once, random, and kept.
+      ( umask 077; touch .secret )
+      for name in $SECRETS; do
+        grep -q "^$name=" .secret || printf '%s=%s\n' "$name" "$(head -c 48 /dev/urandom | base64 | tr -d '\n/+=')" >> .secret
+      done
+      for package in $PACKAGES; do
+        dpkg -s "$package" > /dev/null 2>&1 || { sudo -n apt-get update -q && sudo -n DEBIAN_FRONTEND=noninteractive apt-get install -y -q "$package"; } || exit 1
+      done
+      activate() {
+        release=$1
+        kscript=$(sed -n 's/^KSCRIPT=//p' "releases/$release/.kscript/systemd/release")
+        version=$(sed -n 's/^VERSION=//p' "releases/$release/.kscript/systemd/release")
+        if [ ! -x "$kscript" ] || [ "$version" = latest ]; then
+          echo "Installing kscript $version"
+          curl -fsSL https://raw.githubusercontent.com/orimovo/kscript/master/install.sh -o /tmp/install-kscript.sh || return 1
+          if [ "$version" = latest ]; then unset KSCRIPT_VERSION; else export KSCRIPT_VERSION=$version; fi
+          KSCRIPT_INSTALL="$FOLDER/kscript/$version" KSCRIPT_NO_MODIFY_PATH=1 sh /tmp/install-kscript.sh > /dev/null || return 1
+          rm -f /tmp/install-kscript.sh
+          # The runtime kscript serve runs on, fetched now rather than when the service starts.
+          sudo -n -u "$RUN_AS" env HOME="$FOLDER/data/home" "$kscript" version jit > /dev/null || return 1
+        fi
+        sudo -n install -m 644 "releases/$release/.kscript/systemd/unit.service" "/etc/systemd/system/$UNIT.service" || return 1
+        sudo -n systemctl daemon-reload
+        sudo -n systemctl enable --quiet "$UNIT"
+        ln -sfn "releases/$release" current.new && mv -T current.new current
+        sudo -n systemctl restart "$UNIT"
+      }
+      healthy() {
+        sudo -n systemctl is-active --quiet "$UNIT" || return 1
+        [ -z "$HEALTH" ] || curl -fs -o /dev/null "http://$ADDRESS:$PORT$HEALTH"
+      }
+      if activate "$new"; then
+        for _ in $(seq "$TRIES"); do
+          sleep 5
+          if healthy; then
+            echo "Live on release $new"
+            { echo "$new"; grep -vx "$new" .releases.history 2>/dev/null || true; } | head -n "$KEEP" > .releases.history.new
+            mv .releases.history.new .releases.history
+            for old in releases/*; do
+              grep -qx "$(basename "$old")" .releases.history || rm -rf "$old"
+            done
+            exit 0
+          fi
+        done
+        echo "The service didn't pass the check${HEALTH:+ at $HEALTH} in time." >&2
+      else
+        echo "Couldn't start release $new." >&2
+      fi
+      sudo -n journalctl -u "$UNIT" -n 60 --no-pager >&2 || true
+      if [ -n "$previous" ] && [ "$previous" != "$new" ] && [ -d "releases/$previous" ]; then
+        activate "$previous" && echo "Put release $previous back." >&2
+      fi
+      exit 1
+      ```,
+      {
+        RELEASE: $release,
+        RUN_AS: .run_as,
+        UNIT: $this->unit_name($setup),
+        SECRETS: .secrets->join(' '),
+        PACKAGES: $this->packages($setup)->join(' '),
+        HEALTH: $health,
+        ADDRESS: $address,
+        PORT: "{$setup.port ?? 8080}",
+        TRIES: "{(.wait.seconds / 5)->ceil()->max(1)}",
+        KEEP: "{.keep}",
+      }
+    )
+  }
+
+  /// The release's name: the commit being deployed, else the time.
+  private fn tag(setup: Setup): string {
+    $commit = @env('GITHUB_SHA', '')
+    if $commit == '' {
+      $git = @run(
+        'git',
+        args: ['rev-parse', 'HEAD'],
+        folder: $setup.root,
+        capture,
+        allow_failure,
+      )
+      $commit = $git.code == 0 ? $git.output->trim() : ''
+    }
+    if $commit != '' => return $commit->slice(0, 12)
+    return @now()->format('yyyyMMdd-HHmmss')
+  }
+
+  /// Runs a shell script on the machine, in the deploy folder (or not, with
+  /// not in_folder), with the variables set first. The script and its
+  /// variables go over ssh's standard input, so a value never shows in a
+  /// command line. Returns its exit code. Other providers' deploying() hooks
+  /// use it too, such as to back up a database before a deploy.
+  fn remote(script: string, variables: map, in_folder: bool = true): int {
+    $lines = ['set -euo pipefail']
+    $all = { FOLDER: .folder } + $variables
+    for name, value in $all {
+      $text = "{$value}"
+      $lines = $lines + ["export {$name}={$this->quoted($text)}"]
+    }
+    if $in_folder => $lines = $lines + ['cd "$FOLDER"']
+    $result = @run(
+      'ssh',
+      args: $this->ssh_args() + ['bash', '-s'],
+      input: ($lines + [$script, ''])->join(@char_of(10)),
+      allow_failure,
+    )
+    return $result.code
+  }
+
+  /// A value in single quotes for the shell, with any single quote in it kept.
+  private fn quoted(value: string): string {
+    $inner = $value->replace("'", "'\"'\"'")
+    return "'{$inner}'"
+  }
+
+  /// ssh's arguments: the options, the port, then where to.
+  private fn ssh_args(): list =>
+    $this->ssh_options() + ['-p', "{.port}", "{.user}@{.host}"]
+
+  /// The options ssh shares with its callers: the key, and the host key to
+  /// check.
+  private fn ssh_options(): list {
+    $options = ['-o', 'BatchMode=yes']
+    $scratch = $this->scratch()
+    $private_key = .key ?? ''
+    if $private_key != '' {
+      $key_file = @join_path($scratch, 'key')
+      @write($key_file, [$private_key->trim()], as: lines)
+      @run('chmod', args: ['600', $key_file])
+      $options = $options + ['-i', $key_file, '-o', 'IdentitiesOnly=yes']
+    }
+    $known = @join_path($scratch, 'known_hosts')
+    $host_keys = .known_hosts ?? ''
+    if $host_keys != '' => @write($known, [$host_keys->trim()], as: lines)
+    if $host_keys == '' and not @is_file($known) {
+      echo "No known_hosts for {.host}: trusting its host key the first time."
+      $scan = @run(
+        'ssh-keyscan',
+        args: ['-T', '15', '-p', "{.port}", .host],
+        capture,
+        allow_failure,
+      )
+      @write($known, $scan.output)
+    }
+    return $options + [
+      '-o',
+      "UserKnownHostsFile={$known}",
+      '-o',
+      'StrictHostKeyChecking=yes',
+    ]
+  }
+
+  /// A folder of this deploy's own, for the key and the files it ships.
+  private fn scratch(): string {
+    $scratch = @join_path(@temp_folder(), "kscript-deploy-{.host ?? 'none'}")
+    @create_folder($scratch)
+    return $scratch
+  }
+}
