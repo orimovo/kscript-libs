@@ -1,0 +1,32 @@
+import KScript.Run
+import "../../providers/mariadb/mariadb.kscript"
+import "../../providers/docker/docker.kscript"
+
+describe(name: 'MariaDb') {
+  test(name: 'it runs beside the project in Docker, reached by its service name') {
+    $setup = Setup(name: 'local', root: '/work/my-shop')
+    $setup->run(in: Docker(), as: site, port: 8080)
+    MariaDb(password: 'local-only')->provide($setup)
+
+    $mariadb = $setup.services->first()
+    expect($mariadb.image, equals: 'mariadb:11.4')
+    expect($mariadb.variables.MARIADB_DATABASE, equals: 'my_shop')
+    expect($mariadb.data, equals: '/var/lib/mysql')
+
+    $main = $setup.settings.database.connections.main
+    expect($main.driver, equals: 'mysql')
+    expect($main.host, equals: 'mariadb')
+    expect($main.database, equals: 'my_shop')
+    expect($main.password, equals: 'local-only')
+  }
+
+  test(name: 'on this machine it is the MariaDB running here') {
+    $setup = Setup(name: 'local', root: '/work/shop')
+    $setup->run(in: Host)
+    MariaDb(database: 'orders', port: 3307)->provide($setup)
+    $main = $setup.settings.database.connections.main
+    expect($main.host, equals: 'localhost')
+    expect($main.port, equals: 3307)
+    expect($main.database, equals: 'orders')
+  }
+}

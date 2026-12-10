@@ -1,0 +1,57 @@
+import KScript.Run
+
+/// Mailpit beside the project, and the project's mail sent to it:
+/// $setup->provide([Mailpit]). Every message the project sends lands in
+/// Mailpit's inbox, at http://localhost:8025, and none reaches a real
+/// address. In Docker it runs in its own container; on this machine it is the
+/// Mailpit already running here.
+type Mailpit extends Provider {
+  /// The Mailpit image's version.
+  version: string = 'v1.27'
+
+  /// The port Mailpit takes mail on (SMTP).
+  port: int = 1025
+
+  /// The port Mailpit's inbox is on, in a browser.
+  inbox_port: int = 8025
+
+  /// Who mail comes from unless @send_mail says.
+  from?: string
+
+  /// The most messages Mailpit keeps: the oldest go first.
+  keep: int = 500
+
+  /// Adds the mailpit service and the mail settings.
+  fn provide(setup: Setup) {
+    $setup->service(
+      name: 'mailpit',
+      image: "axllent/mailpit:{.version}",
+      package: 'mailpit',
+      ports: [.port, .inbox_port],
+      variables: {
+        MP_SMTP_BIND_ADDR: "0.0.0.0:{.port}",
+        MP_UI_BIND_ADDR: "0.0.0.0:{.inbox_port}",
+        MP_MAX_MESSAGES: "{.keep}",
+      },
+      ready: '/mailpit readyz',
+      memory: '64m',
+    )
+    $mail = {
+      driver: 'smtp',
+      host: $this->host($setup, 'mailpit'),
+      port: .port,
+      encryption: 'none',
+    }
+    if .from != null => $mail.from = .from
+    $setup->config({ mail: $mail })
+  }
+
+  /// Where the project reaches the service: localhost on this machine, else
+  /// the service's own name, as containers reach each other.
+  private fn host(setup: Setup, service: string): string {
+    $runtime = $setup.runs_in
+    if $runtime == null => return 'localhost'
+    $name = $runtime->type() == 'type' ? "{$runtime}" : $runtime->type()
+    return $name == 'Host' ? 'localhost' : $service
+  }
+}
