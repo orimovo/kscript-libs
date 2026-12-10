@@ -62,6 +62,6 @@ Docker refuses a step it can't run there rather than leaving it out: a `before` 
 
 ## Deploying
 
-A deploy provider such as `server` builds the image with `build_image(setup, tag)` and runs it from `compose_file(setup, image:)`: the same file, with the built image in place of the build, the paths in the deploy folder, a restart policy, nothing published on the server's own ports, and `.secret` read for the variables the server keeps.
+A deploy provider such as `server` builds the image with `build_image(setup, tag)` and runs it from `compose_file(setup, image:)`: the same file, with the built image in place of the build, the paths in the deploy folder, a restart policy, only public services (a web front such as `caddy`, which answers 80 and 443) published on the server's own ports, and `.secret` read for the variables the server keeps.
 
 `stop`, `status` and `logs` run `docker compose down`, `ps` and `logs` for the project.

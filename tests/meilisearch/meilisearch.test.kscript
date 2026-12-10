@@ -1,0 +1,56 @@
+import KScript.Run
+import "../../providers/meilisearch/meilisearch.kscript"
+import "../../providers/docker/docker.kscript"
+
+describe(name: 'Meilisearch') {
+  test(name: 'it runs beside the project in Docker, reached by its service name') {
+    $setup = Setup(name: 'local', root: '/work/my-shop')
+    $setup->run(in: Docker(), as: site, port: 8080)
+    Meilisearch()->provide($setup)
+
+    $meilisearch = $setup.services->first()
+    expect($meilisearch.image, equals: 'getmeili/meilisearch:v1.60.0')
+    expect(
+      $meilisearch.variables.MEILI_MASTER_KEY,
+      equals: 'local-only-search-key'
+    )
+    expect($meilisearch.data, equals: '/meili_data')
+    expect(
+      $meilisearch.ready,
+      equals: 'curl -sf http://localhost:7700/health'
+    )
+
+    $search = $setup.settings.search
+    expect($search.driver, equals: 'meilisearch')
+    expect($search.url, equals: 'http://meilisearch:7700')
+    expect($search.key, equals: 'local-only-search-key')
+    expect($search.prefix, equals: null)
+  }
+
+  test(name: 'the key, port and prefix reach the project') {
+    $setup = Setup(name: 'local', root: '/work/shop')
+    $setup->run(in: Docker(), as: site, port: 8080)
+    $provider = Meilisearch(
+      key: 'shop-search-key-1',
+      port: 7701,
+      prefix: 'shop_'
+    )
+    $provider->provide($setup)
+    $meilisearch = $setup.services->first()
+    expect(
+      $meilisearch.variables.MEILI_HTTP_ADDR,
+      equals: '0.0.0.0:7701'
+    )
+    $search = $setup.settings.search
+    expect($search.url, equals: 'http://meilisearch:7701')
+    expect($search.key, equals: 'shop-search-key-1')
+    expect($search.prefix, equals: 'shop_')
+  }
+
+  test(name: 'on this machine it is the Meilisearch running here') {
+    $setup = Setup(name: 'local', root: '/work/shop')
+    $setup->run(in: Host)
+    Meilisearch()->provide($setup)
+    expect($setup.settings.search.url, equals: 'http://localhost:7700')
+  }
+}
