@@ -273,4 +273,27 @@ describe(name: 'Docker') {
       Docker()->dockerfile($after)
     }
   }
+  test(name: 'a service writes to its folders and can start another program') {
+    $setup = @shop()
+    $setup->service(
+      name: 'worker',
+      image: 'alpine',
+      files: { '/etc/worker.conf': 'worker.conf' },
+      folders: { '/out': 'out' },
+      entrypoint: 'sh',
+      command: '-c date',
+    )
+    $here = Docker()->compose_file($setup).services.worker
+    expect($here.volumes, equals: [
+      '../../worker.conf:/etc/worker.conf:ro',
+      '../../out:/out',
+    ])
+    expect($here.entrypoint, equals: 'sh')
+    expect($here.command, equals: '-c date')
+    $there = Docker()->compose_file($setup, image: 'shop:1').services.worker
+    expect($there.volumes, equals: [
+      './worker.conf:/etc/worker.conf:ro',
+      './out:/out',
+    ])
+  }
 }

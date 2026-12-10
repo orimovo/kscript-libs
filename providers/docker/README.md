@@ -46,6 +46,8 @@ environment local(default) {
 - A `kscript_data` volume for KScript's storage (and the runtime it unpacks), so data outlives a rebuilt container and a read-only container still works.
 - `->run(name:)` as its container's name, so a front such as nginx reaches it by that name.
 
+Each service the other providers describe gets a container of its own, from its image, with its variables, its `data:` folder in a volume, its `files:` mounted read only and its `folders:` mounted so it can write to them (such as the `backups` provider's folder). An `entrypoint:` replaces the image's own program, with `command:` as its arguments.
+
 ## Migrations and steps
 
 A site starts with `kscript serve --migrate`, so pending database migrations are applied before it serves, here and on a server, as with `kscript serve --docker`. A project with no migrations starts as before. If a migration fails, the container stops and a deploy's health check brings back the image that ran before.

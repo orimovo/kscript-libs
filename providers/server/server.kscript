@@ -200,8 +200,8 @@ type Server extends Provider {
     return $first->contains('.') or $first->contains(':') ? $first : 'docker.io'
   }
 
-  /// Makes the deploy folder, then copies compose.yaml and the project files
-  /// the containers mount into it.
+  /// Makes the deploy folder, copies compose.yaml and the project files the
+  /// containers mount into it, and makes the folders they write to.
   private fn ship(setup: Setup, docker: Docker): int {
     $code = $this->remote(
       ```sh
@@ -219,8 +219,21 @@ type Server extends Provider {
     )
     $code = $this->copy($compose, 'compose.yaml')
     $sources = $docker.files->values()
+    $folders = []
     for service in $setup.services {
       $sources = $sources + ($service.files ?? {})->values()
+      $folders = $folders + ($service.folders ?? {})->values()
+    }
+    // Folders a service writes to are made as this user, before Docker would
+    // make them as root, so kscript deploy can write to them too.
+    if $folders->count() > 0 {
+      $code = $this->remote(
+        ```sh
+        for folder in $FOLDERS; do mkdir -p "$folder"; done
+        ```,
+        { FOLDERS: $folders->unique()->join(' ') }
+      )
+      if $code != 0 => return $code
     }
     for source in $sources->unique() {
       $local = @join_path($setup.root, $source)
@@ -325,10 +338,11 @@ type Server extends Provider {
   }
 
   /// Runs a shell script on the server, in the deploy folder (or not, with
-  /// not in_folder), with the variables set first. The script and its
-  /// variables go over ssh's standard input, so a token never shows in a
-  /// command line. Returns its exit code.
-  private fn remote(script: string, variables: map, in_folder: bool = true): int {
+  /// not in_folder), with the variables set first: what other providers' hooks
+  /// use to work on the server, such as Backups dumping the database before a
+  /// deploy. The script and its variables go over ssh's standard input, so a
+  /// token never shows in a command line. Returns its exit code.
+  fn remote(script: string, variables: map, in_folder: bool = true): int {
     $lines = ['set -euo pipefail']
     $all = { FOLDER: .folder } + $variables
     for name, value in $all {

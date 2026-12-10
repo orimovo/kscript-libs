@@ -272,7 +272,8 @@ type Docker extends Provider {
   }
 
   /// A service a provider describes, such as mysql: its image, ports,
-  /// variables, command, files and limits.
+  /// variables, entrypoint, command, files, folders and
+  /// limits.
   private fn service_entry(service: map, on_server: bool): map {
     $entry = { image: $service.image, restart: 'unless-stopped' }
     if $service.ports->count() > 0 and not $on_server {
@@ -281,8 +282,14 @@ type Docker extends Provider {
     if $service.variables->count() > 0 {
       $entry.environment = $service.variables
     }
+    if ($service.entrypoint ?? null) != null {
+      $entry.entrypoint = $service.entrypoint
+    }
     if $service.command != null => $entry.command = $service.command
-    $volumes = $this->mounts($service.files, $on_server)
+    $volumes = $this->mounts($service.files, $on_server) + $this->writable(
+      $service.folders ?? {},
+      $on_server
+    )
     if ($service.data ?? null) != null {
       $volumes = ["{$service.name}_data:{$service.data}"] + $volumes
     }
@@ -325,6 +332,16 @@ type Docker extends Provider {
     $mounts = []
     for at, from in $files {
       $mounts = $mounts + ["{$this->from_compose($from, $on_server)}:{$at}:ro"]
+    }
+    return $mounts
+  }
+
+  /// Folders put at paths in a container that it can write to: in the project
+  /// here, in the deploy folder on a server.
+  private fn writable(folders: map, on_server: bool): list {
+    $mounts = []
+    for at, from in $folders {
+      $mounts = $mounts + ["{$this->from_compose($from, $on_server)}:{$at}"]
     }
     return $mounts
   }
