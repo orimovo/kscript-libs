@@ -1,0 +1,63 @@
+import KScript.Run
+
+/// RustFS beside the project: an S3-compatible object store (a drop-in for
+/// MinIO), and the project's bucket settings pointed at it, so @bucket() from
+/// KScript.Storage reads and writes there: $setup->provide([RustFS(bucket:
+/// 'uploads')]). In Docker it runs in its own container and keeps its objects
+/// in a volume; on this machine it is the RustFS (or MinIO) already running
+/// here.
+type RustFS extends Provider {
+  /// The rustfs/rustfs image's version.
+  version: string = '1.0.7'
+
+  /// The bucket @bucket() gives when no name is passed.
+  bucket: string = 'uploads'
+
+  /// The access key the project signs in with, and its secret. RustFS refuses
+  /// its well-known default, so set your own outside development.
+  key: string = 'kscript'
+  secret: string = 'kscript-secret'
+
+  /// The port the S3 API listens on, and the web console's.
+  port: int = 9000
+  console: int = 9001
+
+  /// Adds the rustfs service and the bucket settings.
+  fn provide(setup: Setup) {
+    $setup->service(
+      name: 'rustfs',
+      image: "rustfs/rustfs:{.version}",
+      ports: [.port, .console],
+      variables: {
+        RUSTFS_ACCESS_KEY: .key,
+        RUSTFS_SECRET_KEY: .secret,
+        RUSTFS_VOLUMES: '/data',
+        RUSTFS_ADDRESS: ":{.port}",
+        RUSTFS_CONSOLE_ADDRESS: ":{.console}",
+        RUSTFS_CONSOLE_ENABLE: 'true',
+      },
+      data: '/data',
+      ready: "curl --fail http://localhost:{.port}/health",
+    )
+    $setup->config({
+      storage: {
+        s3: {
+          endpoint: "http://{$this->host($setup, 'rustfs')}:{.port}",
+          region: 'us-east-1',
+          key: .key,
+          secret: .secret,
+          bucket: .bucket,
+        },
+      },
+    })
+  }
+
+  /// Where the project reaches the service: localhost on this machine, else
+  /// the service's own name, as containers reach each other.
+  private fn host(setup: Setup, service: string): string {
+    $runtime = $setup.runs_in
+    if $runtime == null => return 'localhost'
+    $name = $runtime->type() == 'type' ? "{$runtime}" : $runtime->type()
+    return $name == 'Host' ? 'localhost' : $service
+  }
+}

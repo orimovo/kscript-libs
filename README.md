@@ -47,4 +47,5 @@ kscript provider add docker
 | [`mysql`](providers/mysql/README.md) | MySQL beside the project, with the main database connection pointed at it |
 | [`nginx`](providers/nginx/README.md) | nginx in front of the project, serving folders of files itself and passing the rest to the project |
 | [`postgres`](providers/postgres/README.md) | PostgreSQL beside the project, with the main database connection pointed at it |
+| [`rustfs`](providers/rustfs/README.md) | RustFS (an S3-compatible store that stands in for MinIO) beside the project, with the project's bucket settings pointed at it |
 | [`server`](providers/server/README.md) | Deploys the project to any machine with Docker, over SSH: `kscript deploy` |
