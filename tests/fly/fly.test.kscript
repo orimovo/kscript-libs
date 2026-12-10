@@ -1,0 +1,53 @@
+import KScript.Run
+import "../../providers/fly/fly.kscript"
+import "../../providers/docker/docker.kscript"
+
+/// A site deployed to Fly, as an environment's build would leave it.
+fn live(): Setup {
+  $setup = Setup(name: 'production', root: '/work/shop')
+  $setup->run(in: Docker(), as: site, port: 8080)
+  $setup->check(path: '/up')
+  return $setup
+}
+
+describe(name: 'Fly') {
+  test(name: 'its plan says what kscript deploy does, step by step') {
+    $fly = Fly(region: 'lhr', volume: 'shop_data', secrets: ['APP_KEY'])
+    expect($fly->plan(@live()), equals: [
+      'write fly.toml for shop into .kscript/fly',
+      "set the secrets APP_KEY once, if they aren't set",
+      "create the volume shop_data (1 GB) if it isn't there",
+      "build the image on Fly from Docker's Dockerfile, tagged with the commit",
+      'roll it out (rolling) to 1 machines with 512mb each',
+      'wait up to 120 s until GET /up answers, else put the last image back',
+    ])
+  }
+
+  test(name: 'its fly.toml runs the site with its check, volume and size') {
+    $lines = Fly(
+      app: 'shop-web',
+      region: 'lhr',
+      volume: 'shop_data',
+      stop_when_idle
+    )
+      ->config_file(@live())
+    expect($lines[0], equals: 'app = "shop-web"')
+    expect($lines[1], equals: 'primary_region = "lhr"')
+    expect($lines->contains('  KSCRIPT_ENV = "production"'), equals: true)
+    expect($lines->contains('  internal_port = 8080'), equals: true)
+    expect($lines->contains('  auto_stop_machines = "stop"'), equals: true)
+    expect($lines->contains('  min_machines_running = 0'), equals: true)
+    expect($lines->contains('    path = "/up"'), equals: true)
+    expect($lines->contains('  source = "shop_data"'), equals: true)
+    expect($lines->last(), equals: '  cpus = 1')
+  }
+
+  test(name: 'it deploys only the project, built from Docker') {
+    $setup = Setup(name: 'production', root: '/work/shop')
+    expect(Fly()->deploy($setup), equals: 2)
+    expect(
+      Fly()->deploy(@live()->service(name: 'postgres', image: 'postgres:17')),
+      equals: 2
+    )
+  }
+}
