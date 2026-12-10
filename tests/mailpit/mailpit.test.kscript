@@ -1,0 +1,32 @@
+import KScript.Run
+import "../../providers/mailpit/mailpit.kscript"
+import "../../providers/docker/docker.kscript"
+
+describe(name: 'Mailpit') {
+  test(name: 'it runs beside the project in Docker and takes its mail') {
+    $setup = Setup(name: 'local', root: '/work/shop')
+    $setup->run(in: Docker(), as: site, port: 8080)
+    Mailpit(from: 'The Shop <hello@example.com>')->provide($setup)
+
+    $mailpit = $setup.services->first()
+    expect($mailpit.image, equals: 'axllent/mailpit:v1.27')
+    expect($mailpit.ports, equals: [1025, 8025])
+
+    $mail = $setup.settings.mail
+    expect($mail.driver, equals: 'smtp')
+    expect($mail.host, equals: 'mailpit')
+    expect($mail.port, equals: 1025)
+    expect($mail.encryption, equals: 'none')
+    expect($mail.from, equals: 'The Shop <hello@example.com>')
+  }
+
+  test(name: 'on this machine it is the Mailpit running here') {
+    $setup = Setup(name: 'local', root: '/work/shop')
+    $setup->run(in: Host)
+    Mailpit(port: 2525)->provide($setup)
+    $mail = $setup.settings.mail
+    expect($mail.host, equals: 'localhost')
+    expect($mail.port, equals: 2525)
+    expect($mail.from, equals: null)
+  }
+}
