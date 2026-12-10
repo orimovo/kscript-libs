@@ -1,0 +1,55 @@
+import KScript.Run
+
+/// Meilisearch beside the project, and the project's search pointed at it:
+/// $setup->provide([Meilisearch]). Searchable models and @search() indexes
+/// then live in Meilisearch, with its typo tolerance and ranking. In Docker it
+/// runs in its own container, keeps its indexes in a volume and the project
+/// starts once it answers; on this machine it is the Meilisearch already
+/// running here.
+type Meilisearch extends Provider {
+  /// The Meilisearch image's version.
+  version: string = 'v1.60.0'
+
+  /// The port Meilisearch listens on.
+  port: int = 7700
+
+  /// The master key Meilisearch asks for, and the project sends: at least 16
+  /// characters. Set a real one outside development.
+  key: string = 'local-only-search-key'
+
+  /// Put in front of every index's name, so projects can share one server.
+  prefix?: string
+
+  /// Adds the meilisearch service and the search settings.
+  fn provide(setup: Setup) {
+    $setup->service(
+      name: 'meilisearch',
+      image: "getmeili/meilisearch:{.version}",
+      package: 'meilisearch',
+      ports: [.port],
+      variables: {
+        MEILI_MASTER_KEY: .key,
+        MEILI_HTTP_ADDR: "0.0.0.0:{.port}",
+        MEILI_NO_ANALYTICS: 'true',
+      },
+      data: '/meili_data',
+      ready: "curl -sf http://localhost:{.port}/health",
+    )
+    $search = {
+      driver: 'meilisearch',
+      url: "http://{$this->host($setup, 'meilisearch')}:{.port}",
+      key: .key,
+    }
+    if .prefix != null => $search.prefix = .prefix
+    $setup->config({ search: $search })
+  }
+
+  /// Where the project reaches the service: localhost on this machine, else
+  /// the service's own name, as containers reach each other.
+  private fn host(setup: Setup, service: string): string {
+    $runtime = $setup.runs_in
+    if $runtime == null => return 'localhost'
+    $name = $runtime->type() == 'type' ? "{$runtime}" : $runtime->type()
+    return $name == 'Host' ? 'localhost' : $service
+  }
+}
