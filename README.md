@@ -49,4 +49,6 @@ kscript provider add docker
 | [`mysql`](providers/mysql/README.md) | MySQL beside the project, with the main database connection pointed at it |
 | [`nginx`](providers/nginx/README.md) | nginx in front of the project, serving folders of files itself and passing the rest to the project |
 | [`postgres`](providers/postgres/README.md) | PostgreSQL beside the project, with the main database connection pointed at it |
+| [`redis`](providers/redis/README.md) | Redis beside the project, with the cache, the queue and the sessions moved to it |
 | [`server`](providers/server/README.md) | Deploys the project to any machine with Docker, over SSH: `kscript deploy` |
+| [`valkey`](providers/valkey/README.md) | Valkey beside the project, with the cache, the queue and the sessions moved to it |

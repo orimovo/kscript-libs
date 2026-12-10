@@ -1,0 +1,63 @@
+import KScript.Run
+
+/// Redis beside the project, and the project's main redis connection pointed
+/// at it: $setup->provide([Redis]). By default the cache, the queue and the
+/// sessions move to it; leave any out with not, as in Redis(not sessions). In
+/// Docker it runs in its own container, keeps its data in a volume and the
+/// project starts once it answers; on this machine it is the Redis already
+/// running here.
+type Redis extends Provider {
+  /// The Redis image's version.
+  version: string = '8-alpine'
+
+  /// The port Redis listens on.
+  port: int = 6379
+
+  /// The password Redis asks for: none by default, as only the project's own
+  /// containers reach it. Set one when other machines can.
+  password?: string
+
+  /// Keep $cache, @cache() and @rate_limit() in Redis.
+  cache: bool = true
+
+  /// Make Redis the default queue connection.
+  queue: bool = true
+
+  /// Keep sessions, API tokens and reset tokens in Redis.
+  sessions: bool = true
+
+  /// Adds the redis service and the connection settings.
+  fn provide(setup: Setup) {
+    $start = 'redis-server --appendonly yes'
+    $check = 'redis-cli'
+    if .password != null {
+      $start = "{$start} --requirepass {.password}"
+      $check = "{$check} --no-auth-warning -a {.password}"
+    }
+    $setup->service(
+      name: 'redis',
+      image: "redis:{.version}",
+      package: 'redis-server',
+      ports: [.port],
+      command: "{$start} --port {.port}",
+      data: '/data',
+      ready: "{$check} -p {.port} ping",
+    )
+    $connection = { host: $this->host($setup, 'redis'), port: .port }
+    if .password != null => $connection.password = .password
+    $settings = { redis: { connections: { main: $connection } } }
+    if .cache => $settings.cache = { store: 'redis' }
+    if .queue => $settings.queue = { default: 'redis' }
+    if .sessions => $settings.auth = { sessions: 'redis' }
+    $setup->config($settings)
+  }
+
+  /// Where the project reaches the service: localhost on this machine, else
+  /// the service's own name, as containers reach each other.
+  private fn host(setup: Setup, service: string): string {
+    $runtime = $setup.runs_in
+    if $runtime == null => return 'localhost'
+    $name = $runtime->type() == 'type' ? "{$runtime}" : $runtime->type()
+    return $name == 'Host' ? 'localhost' : $service
+  }
+}

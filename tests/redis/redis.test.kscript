@@ -1,0 +1,65 @@
+import KScript.Run
+import "../../providers/redis/redis.kscript"
+import "../../providers/docker/docker.kscript"
+
+describe(name: 'Redis') {
+  test(name: 'it runs beside the project in Docker, reached by its service name') {
+    $setup = Setup(name: 'local', root: '/work/my-shop')
+    $setup->run(in: Docker(), as: site, port: 8080)
+    Redis()->provide($setup)
+
+    $redis = $setup.services->first()
+    expect($redis.image, equals: 'redis:8-alpine')
+    expect($redis.command, equals: 'redis-server --appendonly yes --port 6379')
+    expect($redis.data, equals: '/data')
+    expect($redis.ready, equals: 'redis-cli -p 6379 ping')
+
+    $main = $setup.settings.redis.connections.main
+    expect($main.host, equals: 'redis')
+    expect($main.port, equals: 6379)
+  }
+
+  test(name: 'it moves the cache, the queue and the sessions by default') {
+    $setup = Setup(name: 'local', root: '/work/shop')
+    $setup->run(in: Docker(), as: site, port: 8080)
+    Redis()->provide($setup)
+    expect($setup.settings.cache.store, equals: 'redis')
+    expect($setup.settings.queue.default, equals: 'redis')
+    expect($setup.settings.auth.sessions, equals: 'redis')
+  }
+
+  test(name: 'not leaves a store where kscript.json puts it') {
+    $setup = Setup(name: 'local', root: '/work/shop')
+    $setup->run(in: Docker(), as: site, port: 8080)
+    Redis(not sessions, not queue)->provide($setup)
+    expect($setup.settings.cache.store, equals: 'redis')
+    expect($setup.settings.queue, equals: null)
+    expect($setup.settings.auth, equals: null)
+  }
+
+  test(name: 'a password is asked for, and given to the project') {
+    $setup = Setup(name: 'local', root: '/work/shop')
+    $setup->run(in: Docker(), as: site, port: 8080)
+    Redis(password: 'local-only', port: 6380)->provide($setup)
+    $redis = $setup.services->first()
+    expect(
+      $redis.command,
+      equals: 'redis-server --appendonly yes --requirepass local-only --port 6380'
+    )
+    expect(
+      $redis.ready,
+      equals: 'redis-cli --no-auth-warning -a local-only -p 6380 ping'
+    )
+    expect(
+      $setup.settings.redis.connections.main.password,
+      equals: 'local-only'
+    )
+  }
+
+  test(name: 'on this machine it is the Redis running here') {
+    $setup = Setup(name: 'local', root: '/work/shop')
+    $setup->run(in: Host)
+    Redis()->provide($setup)
+    expect($setup.settings.redis.connections.main.host, equals: 'localhost')
+  }
+}
