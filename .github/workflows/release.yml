@@ -11,9 +11,11 @@ on:
 permissions:
   contents: write
 
+# Only the newest run matters: merges that land close together cancel the runs before them. Nothing is lost, since
+# each run tags every version that has no tag yet (release.sh), not only the ones its own commit raised.
 concurrency:
   group: release
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 jobs:
   tag:
