@@ -1,0 +1,68 @@
+import KScript.Run
+import "../../providers/valkey/valkey.kscript"
+import "../../providers/docker/docker.kscript"
+
+describe(name: 'Valkey') {
+  test(name: 'it runs beside the project in Docker, reached by its service name') {
+    $setup = Setup(name: 'local', root: '/work/my-shop')
+    $setup->run(in: Docker(), as: site, port: 8080)
+    Valkey()->provide($setup)
+
+    $valkey = $setup.services->first()
+    expect($valkey.image, equals: 'valkey/valkey:8-alpine')
+    expect(
+      $valkey.command,
+      equals: 'valkey-server --appendonly yes --port 6379'
+    )
+    expect($valkey.data, equals: '/data')
+    expect($valkey.ready, equals: 'valkey-cli -p 6379 ping')
+
+    $main = $setup.settings.redis.connections.main
+    expect($main.host, equals: 'valkey')
+    expect($main.port, equals: 6379)
+  }
+
+  test(name: 'it moves the cache, the queue and the sessions by default') {
+    $setup = Setup(name: 'local', root: '/work/shop')
+    $setup->run(in: Docker(), as: site, port: 8080)
+    Valkey()->provide($setup)
+    expect($setup.settings.cache.store, equals: 'redis')
+    expect($setup.settings.queue.default, equals: 'redis')
+    expect($setup.settings.auth.sessions, equals: 'redis')
+  }
+
+  test(name: 'not leaves a store where kscript.json puts it') {
+    $setup = Setup(name: 'local', root: '/work/shop')
+    $setup->run(in: Docker(), as: site, port: 8080)
+    Valkey(not sessions, not queue)->provide($setup)
+    expect($setup.settings.cache.store, equals: 'redis')
+    expect($setup.settings.queue, equals: null)
+    expect($setup.settings.auth, equals: null)
+  }
+
+  test(name: 'a password is asked for, and given to the project') {
+    $setup = Setup(name: 'local', root: '/work/shop')
+    $setup->run(in: Docker(), as: site, port: 8080)
+    Valkey(password: 'local-only', port: 6380)->provide($setup)
+    $valkey = $setup.services->first()
+    expect(
+      $valkey.command,
+      equals: 'valkey-server --appendonly yes --requirepass local-only --port 6380'
+    )
+    expect(
+      $valkey.ready,
+      equals: 'valkey-cli --no-auth-warning -a local-only -p 6380 ping'
+    )
+    expect(
+      $setup.settings.redis.connections.main.password,
+      equals: 'local-only'
+    )
+  }
+
+  test(name: 'on this machine it is the Valkey running here') {
+    $setup = Setup(name: 'local', root: '/work/shop')
+    $setup->run(in: Host)
+    Valkey()->provide($setup)
+    expect($setup.settings.redis.connections.main.host, equals: 'localhost')
+  }
+}

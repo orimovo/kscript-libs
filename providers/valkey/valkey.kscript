@@ -1,0 +1,63 @@
+import KScript.Run
+
+/// Valkey beside the project, and the project's main redis connection pointed
+/// at it (Valkey speaks Redis's protocol): $setup->provide([Valkey]). By
+/// default the cache, the queue and the sessions move to it; leave any out with
+/// not, as in Valkey(not sessions). In Docker it runs in its own container,
+/// keeps its data in a volume and the project starts once it answers; on this
+/// machine it is the Valkey already running here.
+type Valkey extends Provider {
+  /// The Valkey image's version.
+  version: string = '8-alpine'
+
+  /// The port Valkey listens on.
+  port: int = 6379
+
+  /// The password Valkey asks for: none by default, as only the project's own
+  /// containers reach it. Set one when other machines can.
+  password?: string
+
+  /// Keep $cache, @cache() and @rate_limit() in Valkey.
+  cache: bool = true
+
+  /// Make Valkey the default queue connection.
+  queue: bool = true
+
+  /// Keep sessions, API tokens and reset tokens in Valkey.
+  sessions: bool = true
+
+  /// Adds the valkey service and the connection settings.
+  fn provide(setup: Setup) {
+    $start = 'valkey-server --appendonly yes'
+    $check = 'valkey-cli'
+    if .password != null {
+      $start = "{$start} --requirepass {.password}"
+      $check = "{$check} --no-auth-warning -a {.password}"
+    }
+    $setup->service(
+      name: 'valkey',
+      image: "valkey/valkey:{.version}",
+      package: 'valkey-server',
+      ports: [.port],
+      command: "{$start} --port {.port}",
+      data: '/data',
+      ready: "{$check} -p {.port} ping",
+    )
+    $connection = { host: $this->host($setup, 'valkey'), port: .port }
+    if .password != null => $connection.password = .password
+    $settings = { redis: { connections: { main: $connection } } }
+    if .cache => $settings.cache = { store: 'redis' }
+    if .queue => $settings.queue = { default: 'redis' }
+    if .sessions => $settings.auth = { sessions: 'redis' }
+    $setup->config($settings)
+  }
+
+  /// Where the project reaches the service: localhost on this machine, else
+  /// the service's own name, as containers reach each other.
+  private fn host(setup: Setup, service: string): string {
+    $runtime = $setup.runs_in
+    if $runtime == null => return 'localhost'
+    $name = $runtime->type() == 'type' ? "{$runtime}" : $runtime->type()
+    return $name == 'Host' ? 'localhost' : $service
+  }
+}
