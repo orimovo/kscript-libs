@@ -32,3 +32,4 @@ The folders in `serve` are in the project here, and in the deploy folder on a se
 | `networks` | `[]` | Networks made outside the project that nginx joins as well |
 | `memory` | `'128m'` | The most memory nginx may use |
 | `read_only` | `true` | `false` lets nginx write outside `/tmp` |
+| `public` | `false` | Publishes nginx on the machine's port 80, on a server too, so it answers the internet itself instead of sitting behind a web front. For HTTPS, use the `caddy` provider |
