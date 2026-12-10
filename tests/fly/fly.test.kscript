@@ -18,7 +18,7 @@ describe(name: 'Fly') {
       "set the secrets APP_KEY once, if they aren't set",
       "create the volume shop_data (1 GB) if it isn't there",
       "build the image on Fly from Docker's Dockerfile, tagged with the commit",
-      'roll it out (rolling) to 1 machines with 512mb each',
+      'roll it out (rolling) to one machine with 512mb each',
       'wait up to 120 s until GET /up answers, else put the last image back',
     ])
   }

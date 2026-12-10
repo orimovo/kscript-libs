@@ -450,8 +450,10 @@ type Systemd extends Provider {
 
   /// Runs a shell script on the machine, in the deploy folder (or not, with
   /// not in_folder), with the variables set first. The script and its
-  /// variables go over ssh's standard input. Returns its exit code.
-  private fn remote(script: string, variables: map, in_folder: bool = true): int {
+  /// variables go over ssh's standard input, so a value never shows in a
+  /// command line. Returns its exit code. Other providers' deploying() hooks
+  /// use it too, such as to back up a database before a deploy.
+  fn remote(script: string, variables: map, in_folder: bool = true): int {
     $lines = ['set -euo pipefail']
     $all = { FOLDER: .folder } + $variables
     for name, value in $all {

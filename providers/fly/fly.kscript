@@ -66,7 +66,7 @@ type Fly extends Provider {
       "set the secrets {.secrets->join(', ')} once, if they aren't set",
       "create the volume {.volume ?? ''} ({.volume_size} GB) if it isn't there",
       "build the image on Fly from Docker's Dockerfile, tagged with the commit",
-      "roll it out ({.strategy}) to {.machines} machines with {.memory} each",
+      "roll it out ({.strategy}) to {$this->machine_count()} with {.memory} each",
       "wait up to {.wait.seconds} s until {$check}, else put the last image back",
     ]
     if .secrets->is_empty() => $steps = $steps->reject(
@@ -210,6 +210,10 @@ type Fly extends Provider {
     $runtime = $setup.runs_in
     return $runtime->type() == 'type' ? Docker() : $runtime
   }
+
+  /// How many machines run, in words: one machine, 3 machines.
+  private fn machine_count(): string =>
+    .machines == 1 ? 'one machine' : "{.machines} machines"
 
   /// The app's name on Fly.
   private fn app_name(setup: Setup): string =>
