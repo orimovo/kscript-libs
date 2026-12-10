@@ -32,6 +32,11 @@ type Nginx extends Provider {
   /// server's shared network its web front reaches it on.
   networks: list = []
 
+  /// True to answer the internet itself: its port is published on the
+  /// machine's port 80, on a server too, instead of only being reached by a
+  /// web front in front of it.
+  public: bool = false
+
   /// The most memory nginx may use.
   memory: string = '128m'
 
@@ -52,11 +57,12 @@ type Nginx extends Provider {
       name: .name,
       image: "nginxinc/nginx-unprivileged:{.version}",
       package: 'nginx',
-      ports: [.port],
+      ports: [.public ? "80:{.port}" : .port],
       files: $files,
       memory: .memory,
       read_only: .read_only,
       networks: .networks,
+      public: .public,
     )
   }
 

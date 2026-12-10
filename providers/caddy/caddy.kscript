@@ -1,0 +1,120 @@
+import KScript.Run
+import KScript.IO
+
+/// Caddy in front of the project, answering the internet on ports 80 and 443:
+/// it gets and renews each domain's HTTPS certificate itself, sends plain HTTP
+/// on to HTTPS and passes the requests to the project.
+/// $setup->provide([Caddy(domains: ['shop.example.com'])]).
+type Caddy extends Provider {
+  /// The domains Caddy answers for, each with its own certificate. Each must
+  /// point at the machine, with ports 80 and 443 reaching it. localhost gets a
+  /// certificate Caddy signs itself, for trying it out.
+  domains: list
+
+  /// Where the certificate authority sends notices, such as a certificate that
+  /// couldn't be renewed.
+  email?: string
+
+  /// True to use Let's Encrypt's staging service: certificates browsers don't
+  /// trust, with much higher limits, for trying out a setup.
+  staging: bool = false
+
+  /// The service's name.
+  name: string = 'caddy'
+
+  /// The Caddy image's version.
+  version: string = '2-alpine'
+
+  /// The project's own Caddyfile to use instead of the one Caddy writes.
+  config?: string
+
+  /// Folders Caddy serves itself, by the address they are at: { v: 'v' } serves
+  /// the folder v at /v/. Each is a folder in the project here, and in the
+  /// deploy folder on a server.
+  serve: map = {}
+
+  /// Networks made outside the project that Caddy joins as well.
+  networks: list = []
+
+  /// The most memory Caddy may use.
+  memory: string = '128m'
+
+  /// False to leave ports 80 and 443 unpublished on a server, for a Caddy that
+  /// sits behind another front.
+  public: bool = true
+
+  /// Adds the caddy service, which keeps its certificates in a volume so they
+  /// outlive a deploy.
+  fn provide(setup: Setup) {
+    $files = { '/etc/caddy/Caddyfile': $this->config_file($setup) }
+    for at, folder in .serve {
+      $files["/srv/{$this->address($at)}"] = $folder
+    }
+    $setup->service(
+      name: .name,
+      image: "caddy:{.version}",
+      package: 'caddy',
+      ports: [80, 443],
+      files: $files,
+      data: '/data',
+      memory: .memory,
+      networks: .networks,
+      public: .public,
+    )
+  }
+
+  /// Stops a deploy that can't get a certificate.
+  fn deploying(setup: Setup) {
+    if .domains->count() == 0 {
+      throw Validation "Caddy needs the domains it answers for: \
+        Caddy(domains: ['example.com'])."
+    }
+    if .domains->contains(null) or .domains->contains('') {
+      throw Validation "Caddy was given an empty domain: set the variable \
+        that names it."
+    }
+  }
+
+  /// The Caddyfile Caddy runs: the project's own, else one Caddy writes into
+  /// .kscript/caddy/.
+  fn config_file(setup: Setup): string {
+    if .config != null => return .config
+    $path = ".kscript/caddy/{.name}.Caddyfile"
+    @write(
+      @join_path($setup.root, $path),
+      $this->config_text($setup),
+      as: lines
+    )
+    return $path
+  }
+
+  /// The lines of the Caddyfile Caddy writes: its settings, then one site for
+  /// the domains that serves the folders and passes the rest to the project.
+  fn config_text(setup: Setup): list {
+    $target = $setup.service_name ?? 'app'
+    $app_port = $setup.port ?? 8080
+    $global = []
+    if .email != null => $global = $global + ["  email {.email}"]
+    if .staging {
+      $global = $global + [
+        '  acme_ca https://acme-staging-v02.api.letsencrypt.org/directory',
+      ]
+    }
+    $lines = $global->count() > 0 ? ['{'] + $global + ['}', ''] : []
+    $lines = $lines + ["{.domains->join(', ')} {{", '  encode zstd gzip']
+    for at in .serve->keys() {
+      $address = $this->address($at)
+      $lines = $lines + [
+        "  handle_path /{$address}/* {{",
+        "    root * /srv/{$address}",
+        '    file_server browse',
+        '  }',
+      ]
+    }
+    return $lines + ["  reverse_proxy {$target}:{$app_port}", '}']
+  }
+
+  /// An address in serve as a folder name: '/docs/' is docs.
+  private fn address(at: string): string =>
+    $at->strip(prefix: '/')->trim('/', end)
+}

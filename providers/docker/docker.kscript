@@ -172,9 +172,9 @@ type Docker extends Provider {
 
   /// compose.yaml: the project as the service app, beside the services the
   /// providers describe. With image:, it is the file a server runs: the app
-  /// is that built image, paths are in the deploy folder, nothing is
-  /// published on the server's own ports and the variables kscript deploy
-  /// keeps there (.secret) are read.
+  /// is that built image, paths are in the deploy folder, only a public
+  /// service (a web front such as Caddy) is published on the server's own
+  /// ports, and the variables kscript deploy keeps there (.secret) are read.
   fn compose_file(setup: Setup, image: string? = null): map {
     $on_server = $image != null
     $services = {}
@@ -186,7 +186,9 @@ type Docker extends Provider {
       if $service.image == null => continue
       $services[$service.name] = $this->service_entry($service, $on_server)
       $joined = $joined + ($service.networks ?? [])
-      if not $on_server => $published = $published + $service.ports
+      if not $on_server or ($service.public ?? false) {
+        $published = $published + $service.ports
+      }
       // The project starts once a service with a ready check passes it.
       $needs[$service.name] = {
         condition: $service.ready ? 'service_healthy' : 'service_started',
@@ -271,12 +273,21 @@ type Docker extends Provider {
     return $app
   }
 
+  /// A port as Compose publishes it: 3306 is the same port on both sides, and
+  /// '80:8080' publishes the container's 8080 on the machine's 80.
+  private fn published_port(port: any): string {
+    $text = "{$port}"
+    return $text->contains(':') ? $text : "{$text}:{$text}"
+  }
+
   /// A service a provider describes, such as mysql: its image, ports,
   /// variables, command, files and limits.
   private fn service_entry(service: map, on_server: bool): map {
     $entry = { image: $service.image, restart: 'unless-stopped' }
-    if $service.ports->count() > 0 and not $on_server {
-      $entry.ports = $service.ports->map(fn(port) => "{$port}:{$port}")
+    if $service.ports->count() > 0 and (not $on_server or ($service.public ?? false)) {
+      $entry.ports = $service.ports->map(
+        fn(port) => $this->published_port($port)
+      )
     }
     if $service.variables->count() > 0 {
       $entry.environment = $service.variables

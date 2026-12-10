@@ -1,0 +1,81 @@
+import KScript.Run
+import KScript.IO
+import "../../providers/caddy/caddy.kscript"
+import "../../providers/docker/docker.kscript"
+
+/// A site behind Caddy, as an environment's build would leave it.
+fn site(): Setup {
+  $setup = Setup(name: 'production', root: @temp_folder())
+  $setup->run(in: Docker(), as: site, name: 'shop-web', port: 8080)
+  return $setup
+}
+
+describe(name: 'Caddy') {
+  test(name: 'it answers the internet on 80 and 443 and keeps its certificates in a volume') {
+    $setup = @site()
+    $caddy = Caddy(domains: ['shop.example.com'], serve: { downloads: 'files' })
+    $caddy->provide($setup)
+
+    $front = $setup.services->first()
+    expect($front.name, equals: 'caddy')
+    expect($front.image, equals: 'caddy:2-alpine')
+    expect($front.ports, equals: [80, 443])
+    expect($front.public, same: true)
+    expect($front.data, equals: '/data')
+    expect($front.files, equals: {
+      '/etc/caddy/Caddyfile': '.kscript/caddy/caddy.Caddyfile',
+      '/srv/downloads': 'files',
+    })
+  }
+
+  test(name: 'its Caddyfile passes every request to the project by its name') {
+    $setup = @site()
+    $lines = Caddy(
+      domains: ['shop.example.com', 'www.shop.example.com'],
+      email: 'ops@example.com',
+      staging,
+      serve: { '/v/': 'v' },
+    )->config_text($setup)
+    expect($lines->first(), equals: '{')
+    expect($lines->contains('  email ops@example.com'), same: true)
+    expect(
+      $lines->contains(
+        '  acme_ca https://acme-staging-v02.api.letsencrypt.org/directory'
+      ),
+      same: true
+    )
+    expect(
+      $lines->contains('shop.example.com, www.shop.example.com {'),
+      same: true
+    )
+    expect($lines->contains('  handle_path /v/* {'), same: true)
+    expect($lines->contains('  reverse_proxy shop-web:8080'), same: true)
+    expect($lines->last(), equals: '}')
+  }
+
+  test(name: 'without an email or staging it writes only the site') {
+    $lines = Caddy(domains: ['localhost'])->config_text(@site())
+    expect($lines->first(), equals: 'localhost {')
+  }
+
+  test(name: 'a deploy stops when there is no domain') {
+    expect(Caddy(domains: [])->deploying(@site()), throws: Validation)
+    expect(Caddy(domains: [''])->deploying(@site()), throws: Validation)
+  }
+
+  test(name: 'on a server, Docker publishes its ports and keeps the project unpublished') {
+    $setup = @site()
+    Caddy(domains: ['shop.example.com'])->provide($setup)
+    $compose = Docker()->compose_file($setup, image: 'ghcr.io/acme/shop:1')
+    expect($compose.services.caddy.ports, equals: ['80:80', '443:443'])
+    expect($compose.services.app->has('ports'), same: false)
+    expect($compose.volumes->has('caddy_data'), same: true)
+  }
+
+  test(name: 'not public, it stays behind the server front') {
+    $setup = @site()
+    Caddy(domains: ['shop.example.com'], not public)->provide($setup)
+    $compose = Docker()->compose_file($setup, image: 'ghcr.io/acme/shop:1')
+    expect($compose.services.caddy->has('ports'), same: false)
+  }
+}
